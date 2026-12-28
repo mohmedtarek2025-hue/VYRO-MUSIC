@@ -11,7 +11,7 @@ data class AudioTrack(
     val album: String,
     val durationMs: Long,
     val uriString: String,
-    val albumArtUri: String?,
+    val filePath: String?,
     val folderName: String,
     val sizeBytes: Long,
     val dateAdded: Long,
@@ -24,6 +24,7 @@ data class VideoItem(
     val title: String,
     val durationMs: Long,
     val uriString: String,
+    val filePath: String?,
     val sizeBytes: Long,
     val resolution: String,
     val mimeType: String,
@@ -51,11 +52,17 @@ data class CloudUser(
     val photoUrl: String?
 )
 
+data class ConnectedBtDevice(
+    val name: String,
+    val address: String,
+    val batteryPercent: Int? // -1 or null if unavailable
+)
+
 enum class VyroTab(val label: String) {
     HOME("الموسيقى"),
     VIDEOS("الفيديو"),
     CLOUD("السحابة"),
-    STUDIO("الاستوديو")
+    SETTINGS("الإعدادات")
 }
 
 enum class LibraryFilter(val label: String) {
@@ -70,12 +77,18 @@ enum class RepeatMode {
     OFF, ALL, ONE
 }
 
-enum class VyroBackground(val title: String, val subtitle: String) {
-    DYNAMIC_MESH("توهّج الألبوم الحي", "يتلوّن تلقائياً من غلاف الأغنية"),
-    MIDNIGHT_AURORA("شفق منتصف الليل", "تدرج بنفسجي OLED مريح للعين"),
-    NEBULA_SILK("حرير السديم", "موجات ناعمة هادئة"),
-    WARM_STUDIO("استوديو دافئ", "إضاءة كهرمانية خافتة"),
-    PURE_OLED("أسود OLED نقي", "أقصى توفير للبطارية")
+enum class VyroWallpaper(
+    val title: String,
+    val subtitle: String,
+    val drawableRes: Int?
+) {
+    AURORA("شفق بنفسجي", "أمواج ضوئية بنفسجية داكنة", R.drawable.bg_1_aurora),
+    OBSIDIAN("حرير الأوبسيديان", "أمواج رمادية وسوداء ثلاثية الأبعاد", R.drawable.bg_2_obsidian),
+    EMERALD("ضباب زمردي", "أجواء ليلية زمردية هادئة", R.drawable.bg_3_emerald),
+    VELVET("استوديو مخملي", "إضاءة كهرمانية دافئة وراقية", R.drawable.bg_4_velvet),
+    NEBULA("سديم الفضاء", "سماء ليلية هادئة بألوان عميقة", R.drawable.bg_5_nebula),
+    DYNAMIC_GLOW("توهّج الغلاف الحي", "يتغيّر لونها تلقائياً مع غلاف الأغنية", null),
+    PURE_OLED("أسود OLED نقي", "أسود كامل لأقصى توفير للبطارية", null)
 }
 
 enum class VyroWidgetStyle(
@@ -88,7 +101,7 @@ enum class VyroWidgetStyle(
 ) {
     OLED_GLASS(0, "زجاج OLED", false, 0xE610121C.toInt(), 0xE61B1530.toInt(), 0xFF8A5CF6.toInt()),
     VIOLET_PULSE(1, "نبض بنفسجي", false, 0xF025144D.toInt(), 0xF00D0E18.toInt(), 0xFFB794FF.toInt()),
-    MINIMAL_DARK(2, "داكن هادئ", false, 0xF2121318.toInt(), 0xF2181A22.toInt(), 0xFFF7F7FA.toInt()),
+    MINIMAL_DARK(2, "داكن هادئ", false, 0xF2121318.toInt(), 0xF2181A22.toInt(), 0xFFF7F6FC.toInt()),
     CYAN_NEBULA(3, "سديم سماوي", false, 0xEB0B1B2B.toInt(), 0xEB10121E.toInt(), 0xFF38BDF8.toInt()),
     ROSE_VELVET(4, "مخملي وردي", false, 0xEB2A1024.toInt(), 0xEB100D18.toInt(), 0xFFF472B6.toInt()),
     EMERALD_NIGHT(5, "ليل زمردي", false, 0xEB0B241E.toInt(), 0xEB0D1216.toInt(), 0xFF34D399.toInt()),
@@ -108,30 +121,35 @@ enum class VyroWidgetStyle(
 
 object VyroPrefs {
     private const val PREFS_NAME = "vyro_music_v6_prefs"
-    private const val KEY_BG = "bg_style"
+    private const val KEY_WALLPAPER = "wallpaper_id"
     private const val KEY_WIDGET = "widget_style"
     private const val KEY_FAVORITES = "favorite_ids"
     private const val KEY_PLAYLISTS = "playlists_json"
-    private const val KEY_WELCOME_60 = "seen_welcome_6_0"
+    private const val KEY_LYRICS = "custom_lyrics_json"
+    private const val KEY_WELCOME_601 = "seen_welcome_601"
     private const val KEY_SW_VIDEO = "prefer_sw_video"
+    private const val KEY_LAST_TRACK_ID = "last_track_id"
+    private const val KEY_LAST_POS_MS = "last_pos_ms"
+    private const val KEY_LAST_VIDEO_ID = "last_video_id"
+    private const val KEY_LAST_VIDEO_POS = "last_video_pos"
 
-    private fun prefs(context: Context) =
+    fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun hasSeenWelcome60(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_WELCOME_60, false)
+    fun hasSeenWelcome(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WELCOME_601, false)
 
-    fun markWelcome60Seen(context: Context) {
-        prefs(context).edit().putBoolean(KEY_WELCOME_60, true).apply()
+    fun markWelcomeSeen(context: Context) {
+        prefs(context).edit().putBoolean(KEY_WELCOME_601, true).apply()
     }
 
-    fun getBackground(context: Context): VyroBackground {
-        val name = prefs(context).getString(KEY_BG, VyroBackground.DYNAMIC_MESH.name)
-        return VyroBackground.entries.firstOrNull { it.name == name } ?: VyroBackground.DYNAMIC_MESH
+    fun getWallpaper(context: Context): VyroWallpaper {
+        val name = prefs(context).getString(KEY_WALLPAPER, VyroWallpaper.AURORA.name)
+        return VyroWallpaper.entries.firstOrNull { it.name == name } ?: VyroWallpaper.AURORA
     }
 
-    fun setBackground(context: Context, bg: VyroBackground) {
-        prefs(context).edit().putString(KEY_BG, bg.name).apply()
+    fun setWallpaper(context: Context, wp: VyroWallpaper) {
+        prefs(context).edit().putString(KEY_WALLPAPER, wp.name).apply()
     }
 
     fun getWidgetStyle(context: Context): VyroWidgetStyle =
@@ -147,6 +165,26 @@ object VyroPrefs {
     fun setPreferSoftwareVideo(context: Context, preferSw: Boolean) {
         prefs(context).edit().putBoolean(KEY_SW_VIDEO, preferSw).apply()
     }
+
+    fun saveLastPlayback(context: Context, trackId: Long, positionMs: Long) {
+        prefs(context).edit()
+            .putLong(KEY_LAST_TRACK_ID, trackId)
+            .putLong(KEY_LAST_POS_MS, positionMs.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun getLastTrackId(context: Context): Long = prefs(context).getLong(KEY_LAST_TRACK_ID, -1L)
+    fun getLastPosMs(context: Context): Long = prefs(context).getLong(KEY_LAST_POS_MS, 0L)
+
+    fun saveLastVideo(context: Context, videoId: Long, positionMs: Long) {
+        prefs(context).edit()
+            .putLong(KEY_LAST_VIDEO_ID, videoId)
+            .putLong(KEY_LAST_VIDEO_POS, positionMs.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun getLastVideoId(context: Context): Long = prefs(context).getLong(KEY_LAST_VIDEO_ID, -1L)
+    fun getLastVideoPos(context: Context): Long = prefs(context).getLong(KEY_LAST_VIDEO_POS, 0L)
 
     fun getFavorites(context: Context): Set<Long> {
         val raw = prefs(context).getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()
@@ -188,23 +226,36 @@ object VyroPrefs {
         prefs(context).edit().putString(KEY_PLAYLISTS, arr.toString()).apply()
     }
 
+    fun getCustomLyrics(context: Context, trackId: Long): String {
+        val raw = prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"
+        return runCatching { JSONObject(raw).optString(trackId.toString(), "") }.getOrDefault("")
+    }
+
+    fun saveCustomLyrics(context: Context, trackId: Long, text: String) {
+        val raw = prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"
+        val obj = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        obj.put(trackId.toString(), text)
+        prefs(context).edit().putString(KEY_LYRICS, obj.toString()).apply()
+    }
+
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.0")
-        root.put("background", getBackground(context).name)
+        root.put("version", "6.0.1")
+        root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("preferSwVideo", getPreferSoftwareVideo(context))
         val favArr = JSONArray()
         getFavorites(context).forEach { favArr.put(it) }
         root.put("favorites", favArr)
         root.put("playlists", JSONArray(prefs(context).getString(KEY_PLAYLISTS, "[]") ?: "[]"))
+        root.put("lyrics", JSONObject(prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"))
         return root.toString(2)
     }
 
     fun importBackupJson(context: Context, jsonStr: String) {
         val root = JSONObject(jsonStr)
-        val bgName = root.optString("background", VyroBackground.DYNAMIC_MESH.name)
-        VyroBackground.entries.firstOrNull { it.name == bgName }?.let { setBackground(context, it) }
+        val wpName = root.optString("wallpaper", VyroWallpaper.AURORA.name)
+        VyroWallpaper.entries.firstOrNull { it.name == wpName }?.let { setWallpaper(context, it) }
         setWidgetStyle(context, VyroWidgetStyle.fromId(root.optInt("widgetStyle", 0)))
         setPreferSoftwareVideo(context, root.optBoolean("preferSwVideo", false))
         val favArr = root.optJSONArray("favorites")
@@ -215,6 +266,10 @@ object VyroPrefs {
         val plArr = root.optJSONArray("playlists")
         if (plArr != null) {
             prefs(context).edit().putString(KEY_PLAYLISTS, plArr.toString()).apply()
+        }
+        val lyrObj = root.optJSONObject("lyrics")
+        if (lyrObj != null) {
+            prefs(context).edit().putString(KEY_LYRICS, lyrObj.toString()).apply()
         }
     }
 }

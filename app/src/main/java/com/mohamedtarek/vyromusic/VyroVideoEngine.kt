@@ -11,9 +11,9 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -35,8 +35,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,22 +68,27 @@ object VyroVideoLibrary {
     suspend fun scanDeviceVideos(context: Context) = withContext(Dispatchers.IO) {
         val list = mutableListOf<VideoItem>()
         val uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.TITLE,
-            MediaStore.Video.Media.DURATION,
-            MediaStore.Video.Media.SIZE,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.MIME_TYPE,
-            MediaStore.Video.Media.DATE_ADDED,
-            MediaStore.Video.Media.DATA
-        )
+        val projection = buildList {
+            add(MediaStore.Video.Media._ID)
+            add(MediaStore.Video.Media.TITLE)
+            add(MediaStore.Video.Media.DURATION)
+            add(MediaStore.Video.Media.SIZE)
+            add(MediaStore.Video.Media.WIDTH)
+            add(MediaStore.Video.Media.HEIGHT)
+            add(MediaStore.Video.Media.MIME_TYPE)
+            add(MediaStore.Video.Media.DATE_ADDED)
+            add(MediaStore.Video.Media.DATA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.Video.Media.IS_TRASHED)
+                add(MediaStore.Video.Media.IS_PENDING)
+            }
+        }.toTypedArray()
+
         runCatching {
             context.contentResolver.query(
                 uri,
                 projection,
-                "${MediaStore.Video.Media.DURATION} > 0",
+                "${MediaStore.Video.Media.DURATION} > 0 AND ${MediaStore.Video.Media.SIZE} > 0",
                 null,
                 "${MediaStore.Video.Media.DATE_ADDED} DESC"
             )?.use { c ->
@@ -93,11 +100,24 @@ object VyroVideoLibrary {
                 val hCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
                 val mimeCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
                 val dateCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
-                val dataCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
+                val dataCol = c.getColumnIndex(MediaStore.Video.Media.DATA)
+                val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.getColumnIndex(MediaStore.Video.Media.IS_TRASHED) else -1
+                val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.getColumnIndex(MediaStore.Video.Media.IS_PENDING) else -1
 
                 while (c.moveToNext()) {
+                    if (trashedCol >= 0 && c.getInt(trashedCol) != 0) continue
+                    if (pendingCol >= 0 && c.getInt(pendingCol) != 0) continue
+
                     val id = c.getLong(idCol)
+                    val path = if (dataCol >= 0) c.getString(dataCol) else null
                     val contentUri = ContentUris.withAppendedId(uri, id)
+                    val exists = if (!path.isNullOrBlank() && File(path).exists()) {
+                        true
+                    } else {
+                        runCatching { context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { true } ?: false }.getOrDefault(false)
+                    }
+                    if (!exists) continue
+
                     val w = c.getInt(wCol)
                     val h = c.getInt(hCol)
                     val resLabel = when {
@@ -107,13 +127,14 @@ object VyroVideoLibrary {
                         w > 0 && h > 0 -> "${minOf(w, h)}p"
                         else -> "HD"
                     }
-                    val folder = File(c.getString(dataCol) ?: "").parentFile?.name ?: "Videos"
+                    val folder = if (!path.isNullOrBlank()) File(path).parentFile?.name ?: "Videos" else "Videos"
                     list.add(
                         VideoItem(
                             id = id,
                             title = c.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "فيديو",
                             durationMs = c.getLong(durCol),
                             uriString = contentUri.toString(),
+                            filePath = path,
                             sizeBytes = c.getLong(sizeCol),
                             resolution = resLabel,
                             mimeType = c.getString(mimeCol) ?: "video/mp4",
@@ -132,7 +153,7 @@ object VyroVideoLibrary {
         return withContext(Dispatchers.IO) {
             val bmp = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    context.contentResolver.loadThumbnail(Uri.parse(video.uriString), Size(420, 240), null)
+                    context.contentResolver.loadThumbnail(Uri.parse(video.uriString), Size(540, 320), null)
                 } else {
                     @Suppress("DEPRECATION")
                     MediaStore.Video.Thumbnails.getThumbnail(
@@ -149,16 +170,26 @@ object VyroVideoLibrary {
     }
 }
 
+/**
+ * Clean Video Screen matching 3_video.png (Featured Continue-Watching card + borderless list).
+ */
 @Composable
 fun VyroVideosScreen(
     context: Context,
     onOpenVideo: (VideoItem) -> Unit,
-    onPlayBackgroundAudio: (VideoItem) -> Unit
+    onPlayBackgroundAudio: (VideoItem) -> Unit,
+    onShowInfo: (String, String) -> Unit
 ) {
     val videos by VyroVideoLibrary.videos.collectAsState()
     val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf("الكل") }
+
+    val lastVidId = remember(videos) { VyroPrefs.getLastVideoId(context) }
+    val lastVidPos = remember(videos) { VyroPrefs.getLastVideoPos(context) }
+    val featuredVideo = remember(videos, lastVidId) {
+        videos.firstOrNull { it.id == lastVidId } ?: videos.firstOrNull()
+    }
 
     LaunchedEffect(Unit) {
         if (videos.isEmpty()) VyroVideoLibrary.scanDeviceVideos(context)
@@ -176,8 +207,8 @@ fun VyroVideosScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 180.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Row(
@@ -185,15 +216,31 @@ fun VyroVideosScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("مشغل الفيديو الشامل", color = VyroColors.TextPrimary, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                    Text("${videos.size} فيديو • فك هجين HW/SW + 8D + خلفية", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("الفيديو", color = VyroColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    VyroInfoButton(onClick = {
+                        onShowInfo(
+                            "مشغل الفيديو الشامل",
+                            "يشغّل كل صيغ الفيديو على هاتفك، ويدعم التبديل بين الفك العتادي (HW) والبرمجي (SW) لو فيديو رفض يشتغل. تقدر كمان تدوس على أيقونة السماعة لتشغيل صوت الفيديو في الخلفية والشاشة مقفولة، أو تفعّل صوت 8D جوه الفيديو."
+                        )
+                    })
                 }
-                IconButton(onClick = {
-                    scope.launch { VyroVideoLibrary.scanDeviceVideos(context) }
-                }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "تحديث الفيديوهات", tint = VyroColors.VioletSoft)
+                IconButton(onClick = { scope.launch { VyroVideoLibrary.scanDeviceVideos(context) } }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "تحديث الفيديوهات", tint = VyroColors.TextSecondary)
                 }
+            }
+        }
+
+        // Featured Video Card (just like 3_video.png!)
+        if (featuredVideo != null && search.isBlank() && selectedFolder == "الكل") {
+            item(key = "featured_${featuredVideo.id}") {
+                FeaturedVideoCard(
+                    video = featuredVideo,
+                    progressRatio = if (featuredVideo.id == lastVidId && featuredVideo.durationMs > 0L) {
+                        (lastVidPos.toFloat() / featuredVideo.durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f,
+                    onClick = { onOpenVideo(featuredVideo) }
+                )
             }
         }
 
@@ -202,17 +249,17 @@ fun VyroVideosScreen(
                 value = search,
                 onValueChange = { search = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("ابحث في الفيديوهات...", color = VyroColors.TextSecondary) },
+                placeholder = { Text("ابحث في الفيديوهات...", color = VyroColors.TextSecondary, fontSize = 14.sp) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = VyroColors.TextSecondary) },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = VyroColors.Violet,
-                    unfocusedBorderColor = VyroColors.Border,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
                     focusedTextColor = VyroColors.TextPrimary,
                     unfocusedTextColor = VyroColors.TextPrimary,
-                    focusedContainerColor = VyroColors.Glass,
-                    unfocusedContainerColor = VyroColors.Glass
+                    focusedContainerColor = Color(0x28FFFFFF),
+                    unfocusedContainerColor = Color(0x1EFFFFFF)
                 )
             )
         }
@@ -221,26 +268,38 @@ fun VyroVideosScreen(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(folders) { folder ->
                     val selected = folder == selectedFolder
-                    FilterChip(
-                        selected = selected,
-                        onClick = { selectedFolder = folder },
-                        label = { Text(folder, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VyroColors.Violet.copy(alpha = 0.28f),
-                            selectedLabelColor = VyroColors.TextPrimary,
-                            containerColor = VyroColors.Glass,
-                            labelColor = VyroColors.TextSecondary
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selected) VyroColors.Primary else Color(0x22FFFFFF))
+                            .clickable { selectedFolder = folder }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = folder,
+                            color = if (selected) Color.White else VyroColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
-                    )
+                    }
                 }
             }
         }
 
+        item {
+            Text(
+                "على هذا الهاتف (${filtered.size})",
+                color = VyroColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
         if (filtered.isEmpty()) {
             item {
-                VyroGlassCard(modifier = Modifier.fillMaxWidth()) {
+                VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "لم يتم العثور على فيديوهات في هذا المجلد. تأكد من منح صلاحية الوسائط.",
+                        "لا توجد فيديوهات في هذا المجلد حالياً.",
                         color = VyroColors.TextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(20.dp)
@@ -249,7 +308,7 @@ fun VyroVideosScreen(
             }
         } else {
             items(filtered, key = { it.id }) { video ->
-                VideoRowCard(
+                VideoRowClean(
                     video = video,
                     onClick = { onOpenVideo(video) },
                     onBackgroundAudio = { onPlayBackgroundAudio(video) }
@@ -260,89 +319,136 @@ fun VyroVideosScreen(
 }
 
 @Composable
-private fun VideoRowCard(
+private fun FeaturedVideoCard(
+    video: VideoItem,
+    progressRatio: Float,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumb by remember(video.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(video.id) { thumb = VyroVideoLibrary.loadThumbnail(context, video) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(195.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(VyroColors.SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(modifier = Modifier.fillMaxSize().background(Color(0x45000000)))
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xAA090A0F)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+            }
+            Icon(
+                Icons.Rounded.Fullscreen,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(22.dp)
+            )
+        }
+        Text(video.title, color = VyroColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${formatDuration(video.durationMs)} • ${video.resolution}", color = VyroColors.TextSecondary, fontSize = 12.sp)
+        if (progressRatio > 0.02f) {
+            LinearProgressIndicator(
+                progress = { progressRatio },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(4.dp)),
+                color = VyroColors.Primary,
+                trackColor = Color(0x33FFFFFF)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoRowClean(
     video: VideoItem,
     onClick: () -> Unit,
     onBackgroundAudio: () -> Unit
 ) {
     val context = LocalContext.current
     var thumb by remember(video.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(video.id) {
-        thumb = VyroVideoLibrary.loadThumbnail(context, video)
-    }
+    LaunchedEffect(video.id) { thumb = VyroVideoLibrary.loadThumbnail(context, video) }
 
-    VyroGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 18.dp,
-        onClick = onClick
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .width(122.dp)
+                .height(72.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(VyroColors.SurfaceElevated),
+            contentAlignment = Alignment.Center
         ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(28.dp))
+            }
             Box(
                 modifier = Modifier
-                    .width(114.dp)
-                    .height(68.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(VyroColors.SurfaceElevated),
-                contentAlignment = Alignment.Center
+                    .align(Alignment.BottomEnd)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
-                if (thumb != null) {
-                    Image(
-                        bitmap = thumb!!.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = VyroColors.VioletSoft, modifier = Modifier.size(30.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xC8000000))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
-                    Text(formatDuration(video.durationMs), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(VyroColors.Violet.copy(alpha = 0.85f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(video.resolution, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                }
+                Text(formatDuration(video.durationMs), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
             }
+        }
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    video.title,
-                    color = VyroColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    "${video.folderName} • ${formatFileSize(video.sizeBytes)}",
-                    color = VyroColors.TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
-            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                video.title,
+                color = VyroColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${video.resolution} • ${formatFileSize(video.sizeBytes)} • ${video.folderName}",
+                color = VyroColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
-            IconButton(onClick = onBackgroundAudio) {
-                Icon(Icons.Rounded.Headphones, contentDescription = "تشغيل في الخلفية", tint = VyroColors.Cyan)
-            }
+        IconButton(onClick = onBackgroundAudio) {
+            Icon(Icons.Rounded.Headphones, contentDescription = "تشغيل صوت الفيديو في الخلفية", tint = VyroColors.Cyan)
         }
     }
 }
@@ -355,7 +461,7 @@ fun VyroVideoPlayerOverlay(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val video8DProcessor = remember { Vyro8DAudioProcessor() }
+    val videoDsp = remember { VyroDspAudioProcessor(forceLocal8D = true) }
 
     var preferSoftware by remember { mutableStateOf(VyroPrefs.getPreferSoftwareVideo(context)) }
     var is8DOn by remember { mutableStateOf(false) }
@@ -367,20 +473,28 @@ fun VyroVideoPlayerOverlay(
     var speed by remember { mutableStateOf(1.0f) }
     var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var gestureHud by remember { mutableStateOf<String?>(null) }
-    var savedSeekPos by remember { mutableStateOf(0L) }
+    var savedSeekPos by remember {
+        mutableStateOf(if (VyroPrefs.getLastVideoId(context) == video.id) VyroPrefs.getLastVideoPos(context) else 0L)
+    }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
-    // Pause background music when opening video player
+    BackHandler(enabled = true) {
+        if (isLocked) {
+            isLocked = false
+        } else {
+            onClose()
+        }
+    }
+
     LaunchedEffect(video.id) {
         VyroPlayerHost.pauseIfPlaying()
     }
 
-    // Rebuild player cleanly if user toggles HW <-> SW decoder
     val exoPlayer = remember(video.uriString, preferSoftware) {
         val factory = VyroRenderersFactory(
             context = context,
-            processor8D = video8DProcessor,
+            dspProcessor = videoDsp,
             preferSoftwareVideo = preferSoftware
         )
         ExoPlayer.Builder(context, factory)
@@ -403,28 +517,22 @@ fun VyroVideoPlayerOverlay(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY && exoPlayer.duration > 0L) {
-                    durationMs = exoPlayer.duration
-                }
+                if (state == Player.STATE_READY && exoPlayer.duration > 0L) durationMs = exoPlayer.duration
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             savedSeekPos = exoPlayer.currentPosition
+            VyroPrefs.saveLastVideo(context, video.id, savedSeekPos)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
 
     LaunchedEffect(exoPlayer) {
@@ -442,269 +550,236 @@ fun VyroVideoPlayerOverlay(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .clickable { showControls = !showControls }
-    ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    player = exoPlayer
-                    this.resizeMode = resizeMode
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { showControls = !showControls }
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        player = exoPlayer
+                        this.resizeMode = resizeMode
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
+                    view.resizeMode = resizeMode
                 }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) view.player = exoPlayer
-                view.resizeMode = resizeMode
-            }
-        )
+            )
 
-        // Left / Right vertical gesture overlays (Brightness & Volume)
-        if (!isLocked) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures { _, dragAmount ->
-                                val win = activity?.window ?: return@detectVerticalDragGestures
-                                val lp = win.attributes
-                                val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                                val next = (cur - dragAmount / 600f).coerceIn(0.05f, 1.0f)
-                                lp.screenBrightness = next
-                                win.attributes = lp
-                                gestureHud = "السطوع ${(next * 100).toInt()}%"
-                            }
-                        }
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures { _, dragAmount ->
-                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                val delta = if (dragAmount < -18f) 1 else if (dragAmount > 18f) -1 else 0
-                                if (delta != 0) {
-                                    val nextVol = (curVol + delta).coerceIn(0, maxVol)
-                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                    gestureHud = "الصوت ${(nextVol * 100 / maxVol)}%"
+            if (!isLocked) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    val win = activity?.window ?: return@detectVerticalDragGestures
+                                    val lp = win.attributes
+                                    val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                    val next = (cur - dragAmount / 600f).coerceIn(0.05f, 1.0f)
+                                    lp.screenBrightness = next
+                                    win.attributes = lp
+                                    gestureHud = "السطوع ${(next * 100).toInt()}%"
                                 }
                             }
-                        }
-                )
-            }
-        }
-
-        // Gesture HUD
-        gestureHud?.let { hud ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xCC0D0E17))
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-            ) {
-                Text(hud, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
-        }
-
-        if (showControls) {
-            if (isLocked) {
-                IconButton(
-                    onClick = { isLocked = false },
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(20.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xAA000000))
-                ) {
-                    Icon(Icons.Rounded.Lock, contentDescription = "فتح القفل", tint = VyroColors.VioletSoft)
-                }
-            } else {
-                // Top Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(Color(0xD9000000), Color.Transparent)))
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "رجوع", tint = Color.White)
-                    }
-                    Text(
-                        video.title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
                     )
-                    // HW / SW Decoder Toggle
-                    Surface(
-                        color = if (preferSoftware) VyroColors.Amber.copy(alpha = 0.25f) else VyroColors.Violet.copy(alpha = 0.28f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.clickable {
-                            savedSeekPos = exoPlayer.currentPosition
-                            preferSoftware = !preferSoftware
-                            VyroPrefs.setPreferSoftwareVideo(context, preferSoftware)
-                            gestureHud = if (preferSoftware) "فك برمجي (SW)" else "فك عتادي (HW)"
-                        }
-                    ) {
-                        Text(
-                            text = if (preferSoftware) "SW" else "HW",
-                            color = if (preferSoftware) VyroColors.Amber else VyroColors.VioletSoft,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                    // 8D Toggle on Video
-                    Surface(
-                        color = if (is8DOn) VyroColors.Cyan.copy(alpha = 0.28f) else Color(0x44FFFFFF),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.clickable {
-                            is8DOn = !is8DOn
-                            video8DProcessor.enabled8D = is8DOn
-                            gestureHud = if (is8DOn) "تفعيل صوت 8D" else "إيقاف صوت 8D"
-                        }
-                    ) {
-                        Text(
-                            text = "8D",
-                            color = if (is8DOn) VyroColors.Cyan else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                    // Background audio button
-                    IconButton(onClick = {
-                        val pos = exoPlayer.currentPosition
-                        onHandOffToBackgroundAudio(video, pos)
-                    }) {
-                        Icon(Icons.Rounded.Headphones, contentDescription = "تشغيل في الخلفية", tint = VyroColors.Cyan)
-                    }
-                }
-
-                // Center Play Controls
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                    Box(
                         modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x88000000))
-                    ) {
-                        Icon(Icons.Rounded.FastRewind, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(28.dp))
-                    }
-                    IconButton(
-                        onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-                        modifier = Modifier
-                            .size(68.dp)
-                            .clip(CircleShape)
-                            .background(VyroColors.Violet.copy(alpha = 0.9f))
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "تشغيل/إيقاف",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs)) },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x88000000))
-                    ) {
-                        Icon(Icons.Rounded.FastForward, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(28.dp))
-                    }
-                }
-
-                // Bottom Bar
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Slider(
-                        value = positionMs.toFloat(),
-                        onValueChange = {
-                            positionMs = it.toLong()
-                            exoPlayer.seekTo(it.toLong())
-                        },
-                        valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = VyroColors.VioletSoft,
-                            activeTrackColor = VyroColors.Violet,
-                            inactiveTrackColor = Color(0x55FFFFFF)
-                        )
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val delta = if (dragAmount < -18f) 1 else if (dragAmount > 18f) -1 else 0
+                                    if (delta != 0) {
+                                        val nextVol = (curVol + delta).coerceIn(0, maxVol)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                        gestureHud = "الصوت ${(nextVol * 100 / maxVol)}%"
+                                    }
+                                }
+                            }
                     )
+                }
+            }
+
+            gestureHud?.let { hud ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xCC0D0E17))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Text(hud, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            }
+
+            if (showControls) {
+                if (isLocked) {
+                    IconButton(
+                        onClick = { isLocked = false },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA000000))
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = "فتح القفل", tint = VyroColors.PrimarySoft)
+                    }
+                } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .background(Brush.verticalGradient(listOf(Color(0xD9000000), Color.Transparent)))
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.Rounded.ArrowBack, contentDescription = "رجوع", tint = Color.White)
+                        }
+                        Text(
+                            video.title,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = if (preferSoftware) VyroColors.Amber.copy(alpha = 0.25f) else VyroColors.Primary.copy(alpha = 0.28f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.clickable {
+                                savedSeekPos = exoPlayer.currentPosition
+                                preferSoftware = !preferSoftware
+                                VyroPrefs.setPreferSoftwareVideo(context, preferSoftware)
+                                gestureHud = if (preferSoftware) "فك برمجي (SW)" else "فك عتادي (HW)"
+                            }
+                        ) {
+                            Text(
+                                text = if (preferSoftware) "SW" else "HW",
+                                color = if (preferSoftware) VyroColors.Amber else VyroColors.PrimarySoft,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        Surface(
+                            color = if (is8DOn) VyroColors.Cyan.copy(alpha = 0.28f) else Color(0x38FFFFFF),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.clickable {
+                                is8DOn = !is8DOn
+                                videoDsp.local8DOverride = is8DOn
+                                gestureHud = if (is8DOn) "تفعيل صوت 8D" else "إيقاف صوت 8D"
+                            }
+                        ) {
+                            Text(
+                                text = "8D",
+                                color = if (is8DOn) VyroColors.Cyan else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        IconButton(onClick = { onHandOffToBackgroundAudio(video, exoPlayer.currentPosition) }) {
+                            Icon(Icons.Rounded.Headphones, contentDescription = "خلفية", tint = VyroColors.Cyan)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "${formatDuration(positionMs)} / ${formatDuration(durationMs)}",
-                            color = Color.White,
-                            fontSize = 12.sp
+                        IconButton(
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0x88000000))
+                        ) {
+                            Icon(Icons.Rounded.FastRewind, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                        IconButton(
+                            onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                            modifier = Modifier.size(68.dp).clip(CircleShape).background(Color.White)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "تشغيل",
+                                tint = Color.Black,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs)) },
+                            modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0x88000000))
+                        ) {
+                            Icon(Icons.Rounded.FastForward, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Slider(
+                            value = positionMs.toFloat(),
+                            onValueChange = {
+                                positionMs = it.toLong()
+                                exoPlayer.seekTo(it.toLong())
+                            },
+                            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color(0x55FFFFFF)
+                            )
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                val next = when (speed) {
-                                    1.0f -> 1.25f
-                                    1.25f -> 1.5f
-                                    1.5f -> 2.0f
-                                    2.0f -> 0.5f
-                                    0.5f -> 0.75f
-                                    else -> 1.0f
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${formatDuration(positionMs)} / ${formatDuration(durationMs)}", color = Color.White, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    val next = when (speed) {
+                                        1.0f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2.0f; 2.0f -> 0.5f; 0.5f -> 0.75f; else -> 1.0f
+                                    }
+                                    speed = next
+                                    exoPlayer.playbackParameters = PlaybackParameters(next)
+                                }) {
+                                    Text("${speed}x", color = VyroColors.PrimarySoft, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
-                                speed = next
-                                exoPlayer.playbackParameters = PlaybackParameters(next)
-                            }) {
-                                Text("${speed}x", color = VyroColors.VioletSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                            IconButton(onClick = {
-                                resizeMode = when (resizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                            }) {
-                                Icon(Icons.Rounded.AspectRatio, contentDescription = "الأبعاد", tint = Color.White)
-                            }
-                            IconButton(onClick = { isLocked = true }) {
-                                Icon(Icons.Rounded.LockOpen, contentDescription = "قفل", tint = Color.White)
-                            }
-                            IconButton(onClick = {
-                                val cur = activity?.requestedOrientation
-                                activity?.requestedOrientation = if (cur == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                }
-                            }) {
-                                Icon(Icons.Rounded.Fullscreen, contentDescription = "تدوير", tint = Color.White)
+                                IconButton(onClick = {
+                                    resizeMode = when (resizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                }) { Icon(Icons.Rounded.AspectRatio, contentDescription = "الأبعاد", tint = Color.White) }
+                                IconButton(onClick = { isLocked = true }) { Icon(Icons.Rounded.LockOpen, contentDescription = "قفل", tint = Color.White) }
+                                IconButton(onClick = {
+                                    val cur = activity?.requestedOrientation
+                                    activity?.requestedOrientation = if (cur == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    }
+                                }) { Icon(Icons.Rounded.Fullscreen, contentDescription = "تدوير", tint = Color.White) }
                             }
                         }
                     }

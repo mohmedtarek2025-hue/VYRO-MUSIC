@@ -23,8 +23,8 @@ object VyroUpdater {
 
     fun currentVersionName(context: Context): String {
         return runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.0"
-        }.getOrDefault("6.0.0")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.1"
+        }.getOrDefault("6.0.1")
     }
 
     suspend fun checkForUpdate(context: Context): Result<UpdateInfo> = withContext(Dispatchers.IO) {
@@ -37,7 +37,7 @@ object VyroUpdater {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("تعذّر الاتصال بـ GitHub (${resp.code})")
                 val json = JSONObject(resp.body?.string() ?: "{}")
-                val tag = json.optString("tag_name", "v6.0.0")
+                val tag = json.optString("tag_name", "v6.0.1")
                 val notes = json.optString("body", "تحديث جديد لـ VYRO Music")
                 val assets = json.optJSONArray("assets")
                 var apkUrl = ""

@@ -3,26 +3,38 @@ package com.mohamedtarek.vyromusic
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -32,20 +44,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
+import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -54,6 +76,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        VyroPlayerHost.initPrefs(this)
         VyroCloudManager.checkExistingSignIn(this)
         val token = SessionToken(this, ComponentName(this, VyroPlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
@@ -61,7 +84,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 VyroTheme {
-                    VyroAppRoot()
+                    VyroAppRoot(onExitApp = { finish() })
                 }
             }
         }
@@ -74,18 +97,24 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun VyroAppRoot() {
+fun VyroAppRoot(onExitApp: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableStateOf(VyroTab.HOME) }
-    var bgStyle by remember { mutableStateOf(VyroPrefs.getBackground(context)) }
+    var wallpaper by remember { mutableStateOf(VyroPrefs.getWallpaper(context)) }
     var widgetStyle by remember { mutableStateOf(VyroPrefs.getWidgetStyle(context)) }
     var favorites by remember { mutableStateOf(VyroPrefs.getFavorites(context)) }
     var playlists by remember { mutableStateOf(VyroPrefs.getPlaylists(context)) }
-    var showWelcome by remember { mutableStateOf(!VyroPrefs.hasSeenWelcome60(context)) }
+    var showWelcome by remember { mutableStateOf(!VyroPrefs.hasSeenWelcome(context)) }
     var showFullPlayer by remember { mutableStateOf(false) }
+    var showSoundStudio by remember { mutableStateOf(false) }
+    var lyricsTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var activeVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var infoPopup by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var librarySubGroup by remember { mutableStateOf<String?>(null) }
+    var lastBackPressMs by remember { mutableStateOf(0L) }
 
     val tracks by VyroPlayerHost.tracks.collectAsState()
     val currentTrack by VyroPlayerHost.currentTrack.collectAsState()
@@ -103,6 +132,9 @@ fun VyroAppRoot() {
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
         }.toTypedArray()
     }
 
@@ -119,7 +151,13 @@ fun VyroAppRoot() {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        hasMediaPermission = results.values.any { it }
+        hasMediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            results[Manifest.permission.READ_MEDIA_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            results[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
         if (hasMediaPermission) {
             VyroPlayerHost.scanDeviceAudio(context)
             scope.launch { VyroVideoLibrary.scanDeviceVideos(context) }
@@ -145,6 +183,18 @@ fun VyroAppRoot() {
         cloudState.recoverableAuthIntent?.let { recoverableAuthLauncher.launch(it) }
     }
 
+    // Auto-rescan whenever user returns to VYRO so deleted songs disappear immediately!
+    DisposableEffect(lifecycleOwner, hasMediaPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && hasMediaPermission) {
+                VyroPlayerHost.scanDeviceAudio(context)
+                scope.launch { VyroVideoLibrary.scanDeviceVideos(context) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(hasMediaPermission) {
         if (hasMediaPermission) {
             VyroPlayerHost.scanDeviceAudio(context)
@@ -154,9 +204,35 @@ fun VyroAppRoot() {
         }
     }
 
+    // Complete Android System Back Button handling (never kicks you out accidentally!)
+    BackHandler(enabled = true) {
+        when {
+            infoPopup != null -> infoPopup = null
+            showWelcome -> {
+                showWelcome = false
+                VyroPrefs.markWelcomeSeen(context)
+            }
+            lyricsTrack != null -> lyricsTrack = null
+            showSoundStudio -> showSoundStudio = false
+            activeVideo != null -> activeVideo = null
+            showFullPlayer -> showFullPlayer = false
+            librarySubGroup != null -> librarySubGroup = null
+            selectedTab != VyroTab.HOME -> selectedTab = VyroTab.HOME
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    onExitApp()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(context, "اضغط رجوع مرة أخرى للخروج من VYRO", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        VyroAmbientBackground(
-            style = bgStyle,
+        VyroWallpaperBackdrop(
+            wallpaper = wallpaper,
             accentColor = accentColor,
             secondaryColor = secondaryColor
         )
@@ -167,7 +243,7 @@ fun VyroAppRoot() {
                 .statusBarsPadding()
         ) {
             if (!hasMediaPermission) {
-                VyroGlassCard(
+                VyroTonalCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -178,7 +254,7 @@ fun VyroAppRoot() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = VyroColors.Amber)
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = VyroColors.Amber)
                         Text(
                             "اضغط هنا لمنح صلاحية الوصول للموسيقى والفيديوهات على هاتفك.",
                             color = VyroColors.TextPrimary,
@@ -196,6 +272,8 @@ fun VyroAppRoot() {
                     currentTrack = currentTrack,
                     favorites = favorites,
                     playlists = playlists,
+                    selectedSubGroup = librarySubGroup,
+                    onSelectSubGroup = { librarySubGroup = it },
                     onToggleFavorite = { id ->
                         val next = if (id in favorites) favorites - id else favorites + id
                         favorites = next
@@ -216,7 +294,8 @@ fun VyroAppRoot() {
                     onUploadToCloud = { track ->
                         selectedTab = VyroTab.CLOUD
                         scope.launch { VyroCloudManager.uploadAudioTrack(context, track) }
-                    }
+                    },
+                    onOpenLyrics = { lyricsTrack = it }
                 )
 
                 VyroTab.VIDEOS -> VyroVideosScreen(
@@ -224,7 +303,9 @@ fun VyroAppRoot() {
                     onOpenVideo = { activeVideo = it },
                     onPlayBackgroundAudio = { video ->
                         VyroPlayerHost.playVideoAsBackgroundAudio(context, video)
-                    }
+                        Toast.makeText(context, "جاري تشغيل صوت الفيديو في الخلفية", Toast.LENGTH_SHORT).show()
+                    },
+                    onShowInfo = { t, d -> infoPopup = t to d }
                 )
 
                 VyroTab.CLOUD -> VyroCloudScreen(
@@ -234,42 +315,49 @@ fun VyroAppRoot() {
                         googleSignInLauncher.launch(VyroCloudManager.getSignInClient(context).signInIntent)
                     },
                     onDataRestored = {
-                        bgStyle = VyroPrefs.getBackground(context)
+                        wallpaper = VyroPrefs.getWallpaper(context)
                         widgetStyle = VyroPrefs.getWidgetStyle(context)
                         favorites = VyroPrefs.getFavorites(context)
                         playlists = VyroPrefs.getPlaylists(context)
                         VyroWidgetProvider.updateAllWidgets(context)
-                    }
+                    },
+                    onShowInfo = { t, d -> infoPopup = t to d }
                 )
 
-                VyroTab.STUDIO -> VyroStudioScreen(
+                VyroTab.SETTINGS -> VyroSettingsScreen(
                     context = context,
-                    bgStyle = bgStyle,
+                    wallpaper = wallpaper,
                     widgetStyle = widgetStyle,
-                    onSelectBg = {
-                        bgStyle = it
-                        VyroPrefs.setBackground(context, it)
+                    onSelectWallpaper = {
+                        wallpaper = it
+                        VyroPrefs.setWallpaper(context, it)
                     },
                     onSelectWidget = {
                         widgetStyle = it
                         VyroPrefs.setWidgetStyle(context, it)
                         VyroWidgetProvider.updateAllWidgets(context)
-                    }
+                    },
+                    onOpenSoundStudio = { showSoundStudio = true },
+                    onShowInfo = { t, d -> infoPopup = t to d }
                 )
             }
         }
 
-        // Bottom Floating Mini-Player + Floating Capsule Navigation Bar
+        // Smooth bottom readability gradient so scrolled items NEVER clash with MiniPlayer / NavBar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color(0xCC090A0F), Color(0xF5090A0F))
+                    )
+                )
         ) {
             if (currentTrack != null) {
                 VyroMiniPlayerBar(
                     track = currentTrack!!,
                     isPlaying = isPlaying,
-                    accentColor = accentColor,
                     onClick = { showFullPlayer = true },
                     onTogglePlay = { VyroPlayerHost.togglePlayPause(context) },
                     onNext = { VyroPlayerHost.skipNext(context) }
@@ -277,15 +365,18 @@ fun VyroAppRoot() {
             }
             VyroFloatingNavBar(
                 selectedTab = selectedTab,
-                onSelect = { selectedTab = it }
+                onSelect = {
+                    selectedTab = it
+                    librarySubGroup = null
+                }
             )
         }
 
-        // Full-screen Now Playing Overlay
+        // Full-Screen Now Playing Overlay (100% OPAQUE + Gallery HorizontalPager + Swipe-Down to close + Strict LTR controls)
         AnimatedVisibility(
             visible = showFullPlayer && currentTrack != null,
-            enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it })
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
         ) {
             currentTrack?.let { track ->
                 VyroNowPlayingOverlay(
@@ -297,6 +388,8 @@ fun VyroAppRoot() {
                         favorites = next
                         VyroPrefs.saveFavorites(context, next)
                     },
+                    onOpenSoundStudio = { showSoundStudio = true },
+                    onOpenLyrics = { lyricsTrack = track },
                     onUploadToCloud = {
                         showFullPlayer = false
                         selectedTab = VyroTab.CLOUD
@@ -307,7 +400,25 @@ fun VyroAppRoot() {
             }
         }
 
-        // Full-screen Universal Cinema Video Player
+        // Unified Sound Studio Bottom Sheet (ONE organized home for ALL audio controls!)
+        if (showSoundStudio) {
+            VyroSoundStudioSheet(
+                context = context,
+                onDismiss = { showSoundStudio = false },
+                onShowInfo = { t, d -> infoPopup = t to d }
+            )
+        }
+
+        // Lyrics Viewer / Editor Sheet
+        lyricsTrack?.let { tr ->
+            VyroLyricsDialog(
+                context = context,
+                track = tr,
+                onDismiss = { lyricsTrack = null }
+            )
+        }
+
+        // Full-Screen Cinema Video Player
         activeVideo?.let { video ->
             VyroVideoPlayerOverlay(
                 video = video,
@@ -319,18 +430,30 @@ fun VyroAppRoot() {
             )
         }
 
-        // Welcome to VYRO 6.0 Modal
+        // Welcome Dialog (Clean & Scrollable)
         if (showWelcome) {
             WelcomeVyro60Dialog(
                 onDismiss = {
                     showWelcome = false
-                    VyroPrefs.markWelcome60Seen(context)
+                    VyroPrefs.markWelcomeSeen(context)
                 }
+            )
+        }
+
+        // (i) Explanation Dialog
+        infoPopup?.let { (title, desc) ->
+            VyroInfoDialog(
+                title = title,
+                description = desc,
+                onDismiss = { infoPopup = null }
             )
         }
     }
 }
 
+// ============================================================
+// HOME LIBRARY SCREEN (Matches 1_home.png — Zero Harsh Borders)
+// ============================================================
 @Composable
 private fun VyroLibraryScreen(
     context: Context,
@@ -338,14 +461,16 @@ private fun VyroLibraryScreen(
     currentTrack: AudioTrack?,
     favorites: Set<Long>,
     playlists: List<VyroPlaylist>,
+    selectedSubGroup: String?,
+    onSelectSubGroup: (String?) -> Unit,
     onToggleFavorite: (Long) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onAddTrackToPlaylist: (String, Long) -> Unit,
-    onUploadToCloud: (AudioTrack) -> Unit
+    onUploadToCloud: (AudioTrack) -> Unit,
+    onOpenLyrics: (AudioTrack) -> Unit
 ) {
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var search by remember { mutableStateOf("") }
-    var selectedSubGroup by remember { mutableStateOf<String?>(null) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var trackForMenu by remember { mutableStateOf<AudioTrack?>(null) }
@@ -368,7 +493,7 @@ private fun VyroLibraryScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 165.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 190.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -378,92 +503,89 @@ private fun VyroLibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("VYRO", color = VyroColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(VyroColors.Violet.copy(alpha = 0.24f))
-                                .border(1.dp, VyroColors.VioletSoft.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("6.0", color = VyroColors.VioletSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    Text("${tracks.size} أغنية جاهزة على جهازك", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                    Text("المكتبة", color = VyroColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("VYRO 6.0 • ${tracks.size} أغنية", color = VyroColors.TextSecondary, fontSize = 12.sp)
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(onClick = {
                         if (tracks.isNotEmpty()) {
                             VyroPlayerHost.playTrack(context, tracks.random(), tracks.shuffled())
                         }
                     }) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = "عشوائي", tint = VyroColors.VioletSoft)
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "تشغيل عشوائي", tint = VyroColors.PrimarySoft)
                     }
-                    IconButton(onClick = { VyroPlayerHost.scanDeviceAudio(context) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "فحص", tint = VyroColors.TextSecondary)
+                    IconButton(onClick = {
+                        VyroArtworkCache.clear()
+                        VyroPlayerHost.scanDeviceAudio(context)
+                        Toast.makeText(context, "تم تحديث المكتبة", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "تحديث المكتبة", tint = VyroColors.TextSecondary)
                     }
                 }
             }
         }
 
+        // Frosted Pill Search Bar (No Hard Outline!)
         item {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("ابحث عن أغنية أو فنان...", color = VyroColors.TextSecondary) },
+                placeholder = { Text("ابحث عن أغنية أو فنان...", color = VyroColors.TextSecondary, fontSize = 14.sp) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = VyroColors.TextSecondary) },
                 trailingIcon = {
                     if (search.isNotEmpty()) {
                         IconButton(onClick = { search = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = VyroColors.TextSecondary)
+                            Icon(Icons.Rounded.Close, contentDescription = "مسح", tint = VyroColors.TextSecondary)
                         }
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = VyroColors.Violet,
-                    unfocusedBorderColor = VyroColors.Border,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
                     focusedTextColor = VyroColors.TextPrimary,
                     unfocusedTextColor = VyroColors.TextPrimary,
-                    focusedContainerColor = VyroColors.Glass,
-                    unfocusedContainerColor = VyroColors.Glass
+                    focusedContainerColor = Color(0x28FFFFFF),
+                    unfocusedContainerColor = Color(0x1EFFFFFF)
                 )
             )
         }
 
+        // Soft Pill Filter Chips (Matches 1_home.png!)
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LibraryFilter.entries) { f ->
-                    FilterChip(
-                        selected = filter == f,
-                        onClick = {
-                            filter = f
-                            selectedSubGroup = null
-                        },
-                        label = { Text(f.label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VyroColors.Violet.copy(alpha = 0.28f),
-                            selectedLabelColor = VyroColors.TextPrimary,
-                            containerColor = VyroColors.Glass,
-                            labelColor = VyroColors.TextSecondary
+                    val selected = filter == f
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selected) VyroColors.Primary else Color(0x22FFFFFF))
+                            .clickable {
+                                filter = f
+                                onSelectSubGroup(null)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = f.label,
+                            color = if (selected) Color.White else VyroColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
-                    )
+                    }
                 }
             }
         }
 
-        // Sub-groups for Folders / Artists / Playlists
         if (filter == LibraryFilter.PLAYLISTS && selectedSubGroup == null) {
             item {
                 Button(
                     onClick = { showNewPlaylistDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Violet)
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -471,17 +593,17 @@ private fun VyroLibraryScreen(
                 }
             }
             items(playlists, key = { it.id }) { pl ->
-                VyroGlassCard(
+                VyroTonalCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 18.dp,
-                    onClick = { selectedSubGroup = pl.id }
+                    onClick = { onSelectSubGroup(pl.id) }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = VyroColors.VioletSoft)
+                        Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = VyroColors.PrimarySoft)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(pl.name, color = VyroColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                             Text("${pl.trackIds.size} أغنية", color = VyroColors.TextSecondary, fontSize = 12.sp)
@@ -492,10 +614,10 @@ private fun VyroLibraryScreen(
         } else if (filter == LibraryFilter.FOLDERS && selectedSubGroup == null) {
             val folders = tracks.groupBy { it.folderName }.entries.sortedByDescending { it.value.size }
             items(folders, key = { it.key }) { (folder, list) ->
-                VyroGlassCard(
+                VyroTonalCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 18.dp,
-                    onClick = { selectedSubGroup = folder }
+                    onClick = { onSelectSubGroup(folder) }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -513,10 +635,10 @@ private fun VyroLibraryScreen(
         } else if (filter == LibraryFilter.ARTISTS && selectedSubGroup == null) {
             val artists = tracks.groupBy { it.artist }.entries.sortedByDescending { it.value.size }
             items(artists, key = { it.key }) { (artist, list) ->
-                VyroGlassCard(
+                VyroTonalCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 18.dp,
-                    onClick = { selectedSubGroup = artist }
+                    onClick = { onSelectSubGroup(artist) }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -534,62 +656,47 @@ private fun VyroLibraryScreen(
         } else {
             if (selectedSubGroup != null) {
                 item {
-                    TextButton(onClick = { selectedSubGroup = null }) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = null, tint = VyroColors.VioletSoft)
+                    TextButton(onClick = { onSelectSubGroup(null) }) {
+                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = VyroColors.PrimarySoft)
                         Spacer(Modifier.width(6.dp))
-                        Text("رجوع للقائمة", color = VyroColors.VioletSoft)
+                        Text("رجوع", color = VyroColors.PrimarySoft, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
+            // Clean Borderless Song Rows (Exact 1_home.png aesthetic!)
             items(displayedTracks, key = { it.id }) { track ->
                 val isCurrent = currentTrack?.id == track.id
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (isCurrent) VyroColors.Violet.copy(alpha = 0.18f) else VyroColors.Glass)
-                        .border(
-                            1.dp,
-                            if (isCurrent) VyroColors.Violet.copy(alpha = 0.6f) else VyroColors.Border,
-                            RoundedCornerShape(18.dp)
-                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isCurrent) VyroColors.Primary.copy(alpha = 0.20f) else Color.Transparent)
                         .clickable { VyroPlayerHost.playTrack(context, track, displayedTracks) }
-                        .padding(10.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(VyroColors.SurfaceElevated),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = VyroColors.VioletSoft)
-                        if (track.albumArtUri != null) {
-                            AsyncImage(
-                                model = track.albumArtUri,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
+                    TrackArtworkImage(
+                        track = track,
+                        modifier = Modifier.size(54.dp),
+                        cornerRadius = 14.dp,
+                        iconSize = 24.dp
+                    )
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            track.title,
-                            color = if (isCurrent) VyroColors.VioletSoft else VyroColors.TextPrimary,
-                            fontSize = 14.sp,
+                            text = track.title,
+                            color = if (isCurrent) VyroColors.PrimarySoft else VyroColors.TextPrimary,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "${track.artist} • ${formatDuration(track.durationMs)}",
+                            text = "${track.artist} • ${formatDuration(track.durationMs)}",
                             color = VyroColors.TextSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -599,12 +706,17 @@ private fun VyroLibraryScreen(
                         Icon(
                             if (track.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = "مفضلة",
-                            tint = if (track.id in favorites) VyroColors.Rose else VyroColors.TextSecondary,
+                            tint = if (track.id in favorites) VyroColors.Rose else VyroColors.TextSecondary.copy(alpha = 0.7f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(onClick = { trackForMenu = track }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "خيارات", tint = VyroColors.TextSecondary, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "خيارات",
+                            tint = VyroColors.TextSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -615,6 +727,7 @@ private fun VyroLibraryScreen(
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false },
             containerColor = VyroColors.Surface,
+            shape = RoundedCornerShape(24.dp),
             title = { Text("قائمة تشغيل جديدة", color = VyroColors.TextPrimary) },
             text = {
                 OutlinedTextField(
@@ -643,19 +756,35 @@ private fun VyroLibraryScreen(
         AlertDialog(
             onDismissRequest = { trackForMenu = null },
             containerColor = VyroColors.Surface,
+            shape = RoundedCornerShape(24.dp),
             title = { Text(track.title, color = VyroColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    Button(
+                        onClick = {
+                            trackForMenu = null
+                            onOpenLyrics(track)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.SurfaceElevated)
+                    ) {
+                        Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = VyroColors.PrimarySoft)
+                        Spacer(Modifier.width(8.dp))
+                        Text("عرض / تعديل الكلمات", color = VyroColors.TextPrimary)
+                    }
+                    Button(
                         onClick = {
                             trackForMenu = null
                             onUploadToCloud(track)
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.SurfaceElevated)
                     ) {
                         Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = VyroColors.Cyan)
                         Spacer(Modifier.width(8.dp))
-                        Text("رفع إلى سحابة VYRO (Google Drive)", color = VyroColors.TextPrimary)
+                        Text("رفع إلى سحابة Google Drive", color = VyroColors.TextPrimary)
                     }
                     if (playlists.isNotEmpty()) {
                         Text("إضافة إلى قائمة تشغيل:", color = VyroColors.TextSecondary, fontSize = 12.sp)
@@ -664,10 +793,11 @@ private fun VyroLibraryScreen(
                                 onClick = {
                                     onAddTrackToPlaylist(pl.id, track.id)
                                     trackForMenu = null
+                                    Toast.makeText(context, "تمت الإضافة إلى ${pl.name}", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("+ ${pl.name}", color = VyroColors.VioletSoft)
+                                Text("+ ${pl.name}", color = VyroColors.PrimarySoft)
                             }
                         }
                     }
@@ -680,11 +810,13 @@ private fun VyroLibraryScreen(
     }
 }
 
+// ============================================================
+// MINI PLAYER BAR (Matches 1_home.png — Clean Tonal Capsule)
+// ============================================================
 @Composable
 private fun VyroMiniPlayerBar(
     track: AudioTrack,
     isPlaying: Boolean,
-    accentColor: Color,
     onClick: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit
@@ -692,151 +824,227 @@ private fun VyroMiniPlayerBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(Color(0xF0171529), accentColor.copy(alpha = 0.25f))
-                )
-            )
-            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+            .background(Color(0xEE1D1B2E))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(VyroColors.SurfaceElevated),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = VyroColors.VioletSoft)
-            if (track.albumArtUri != null) {
-                AsyncImage(
-                    model = track.albumArtUri,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
+        TrackArtworkImage(track = track, modifier = Modifier.size(46.dp), cornerRadius = 12.dp, iconSize = 20.dp)
         Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, color = VyroColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, color = VyroColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, color = VyroColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.artist, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onTogglePlay) {
-            Icon(
-                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = "تشغيل",
-                tint = Color.White
-            )
-        }
-        IconButton(onClick = onNext) {
-            Icon(Icons.Rounded.SkipNext, contentDescription = "التالي", tint = VyroColors.TextPrimary)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onTogglePlay) {
+                    Icon(
+                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "تشغيل",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = "التالي",
+                        tint = VyroColors.TextPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
         }
     }
 }
 
+// ============================================================
+// NOW PLAYING OVERLAY (Matches 2_now_playing.png)
+// - 100% OPAQUE background (zero bleed-through!)
+// - Gallery HorizontalPager for smooth left/right track switching!
+// - Swipe down gesture to collapse!
+// - Strict LTR Seekbar & Playback Buttons!
+// - Single "استوديو الصوت" pill button at bottom!
+// ============================================================
 @Composable
 private fun VyroNowPlayingOverlay(
     context: Context,
     track: AudioTrack,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
+    onOpenSoundStudio: () -> Unit,
+    onOpenLyrics: () -> Unit,
     onUploadToCloud: () -> Unit,
     onClose: () -> Unit
 ) {
+    val queue by VyroPlayerHost.queue.collectAsState()
+    val currentIndex by VyroPlayerHost.currentIndex.collectAsState()
     val isPlaying by VyroPlayerHost.isPlaying.collectAsState()
     val positionMs by VyroPlayerHost.positionMs.collectAsState()
     val durationMs by VyroPlayerHost.durationMs.collectAsState()
     val shuffle by VyroPlayerHost.shuffleEnabled.collectAsState()
     val repeat by VyroPlayerHost.repeatMode.collectAsState()
-    val is8D by VyroPlayerHost.is8DEnabled.collectAsState()
-    val speed by VyroPlayerHost.playbackSpeed.collectAsState()
-    val sleepMs by VyroPlayerHost.sleepRemainingMs.collectAsState()
     val accent by VyroPlayerHost.accentColor.collectAsState()
+    val secondary by VyroPlayerHost.secondaryColor.collectAsState()
+    val dspVer by VyroPlayerHost.dspUiVersion.collectAsState()
 
+    val effectiveQueue = remember(queue, track) { if (queue.isNotEmpty()) queue else listOf(track) }
+    val safeIndex = currentIndex.coerceIn(0, (effectiveQueue.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = safeIndex, pageCount = { effectiveQueue.size })
+
+    // Keep pager synced when track changes externally (buttons, auto-next)
+    LaunchedEffect(safeIndex, effectiveQueue.size) {
+        if (pagerState.currentPage != safeIndex && safeIndex < effectiveQueue.size) {
+            pagerState.animateScrollToPage(safeIndex)
+        }
+    }
+
+    // Trigger track switch when user swipes artwork horizontally like a photo gallery
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage != safeIndex && pagerState.settledPage in effectiveQueue.indices) {
+            VyroPlayerHost.jumpToQueueIndex(context, pagerState.settledPage)
+        }
+    }
+
+    var dragOffsetY by remember { mutableStateOf(0f) }
     val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val is8DActive = remember(dspVer) { VyroDspController.spatial8DEnabled }
 
+    // 100% OPAQUE full-screen surface with swipe-down to dismiss
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .offset { IntOffset(0, dragOffsetY.roundToInt()) }
+            .background(VyroColors.Oled) // Solid base -> ZERO bleed-through!
             .background(
                 Brush.verticalGradient(
-                    listOf(accent.copy(alpha = 0.42f), Color(0xFF0C0D14), Color(0xFF07080C))
+                    colors = listOf(
+                        accent.copy(alpha = 0.42f),
+                        secondary.copy(alpha = 0.55f),
+                        Color(0xFF0A0B12)
+                    )
                 )
             )
+            .clickable(enabled = false) {} // absorbs touches so library behind never gets tapped
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragOffsetY > 180f) {
+                            onClose()
+                        }
+                        dragOffsetY = 0f
+                    },
+                    onDragCancel = { dragOffsetY = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                    }
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 14.dp),
+                .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "تصغير", tint = Color.White, modifier = Modifier.size(32.dp))
-                }
-                Text(
-                    if (track.isCloud) "تشغيل مباشر من سحابة VYRO" else "قيد التشغيل الآن",
-                    color = VyroColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+            // Subtle drag handle + Top bar
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0x44FFFFFF))
                 )
-                IconButton(onClick = onUploadToCloud) {
-                    Icon(Icons.Rounded.CloudUpload, contentDescription = "رفع للسحابة", tint = VyroColors.Cyan)
-                }
-            }
-
-            // Artwork Card
-            Box(
-                modifier = Modifier
-                    .size(285.dp)
-                    .clip(RoundedCornerShape(32.dp))
-                    .background(VyroColors.SurfaceElevated)
-                    .border(1.5.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(32.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = VyroColors.VioletSoft, modifier = Modifier.size(92.dp))
-                if (track.albumArtUri != null) {
-                    AsyncImage(
-                        model = track.albumArtUri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "تصغير", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                    Text(
+                        text = if (track.isCloud) "من سحابة VYRO" else "قيد التشغيل من المكتبة",
+                        color = VyroColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
+                    Row {
+                        IconButton(onClick = onOpenLyrics) {
+                            Icon(Icons.Rounded.Lyrics, contentDescription = "الكلمات", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        if (!track.isCloud) {
+                            IconButton(onClick = onUploadToCloud) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = "رفع للسحابة", tint = VyroColors.TextSecondary, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
                 }
             }
 
-            // Title & Favorite
+            // Swipeable Gallery Album Artwork Pager (strictly LTR swipe direction!)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(315.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    pageSpacing = 18.dp
+                ) { page ->
+                    val pageTrack = effectiveQueue[page]
+                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
+                    val scale = 1f - (pageOffset * 0.08f)
+                    val alpha = 1f - (pageOffset * 0.35f)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                this.alpha = alpha
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TrackArtworkImage(
+                            track = pageTrack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f),
+                            cornerRadius = 26.dp,
+                            iconSize = 90.dp
+                        )
+                    }
+                }
+            }
+
+            // Track Title, Artist & Heart
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        track.title,
+                        text = track.title,
                         color = VyroColors.TextPrimary,
-                        fontSize = 21.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        track.artist,
+                        text = track.artist,
                         color = VyroColors.TextSecondary,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -845,308 +1053,781 @@ private fun VyroNowPlayingOverlay(
                     Icon(
                         if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = "مفضلة",
-                        tint = if (isFavorite) VyroColors.Rose else VyroColors.TextSecondary,
+                        tint = if (isFavorite) VyroColors.Rose else Color.White,
                         modifier = Modifier.size(28.dp)
                     )
                 }
             }
 
-            // Seekbar
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Slider(
-                    value = positionMs.coerceIn(0L, safeDuration).toFloat(),
-                    onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
-                    valueRange = 0f..safeDuration.toFloat(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = VyroColors.Violet,
-                        inactiveTrackColor = Color(0x38FFFFFF)
-                    )
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
+            // STRICTLY LTR Seekbar + Timestamps + Transport Controls (matches 2_now_playing.png!)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Slider(
+                            value = positionMs.coerceIn(0L, safeDuration).toFloat(),
+                            onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
+                            valueRange = 0f..safeDuration.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color(0x38FFFFFF)
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
+                            Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { VyroPlayerHost.toggleShuffle() }) {
+                            Icon(
+                                Icons.Rounded.Shuffle,
+                                contentDescription = "عشوائي",
+                                tint = if (shuffle) VyroColors.PrimarySoft else VyroColors.TextSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        IconButton(onClick = { VyroPlayerHost.skipPrevious(context, forcePreviousTrack = true) }) {
+                            Icon(
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "السابق",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable { VyroPlayerHost.togglePlayPause(context) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "تشغيل أو إيقاف",
+                                tint = VyroColors.Oled,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
+                        IconButton(onClick = { VyroPlayerHost.skipNext(context) }) {
+                            Icon(
+                                Icons.Rounded.SkipNext,
+                                contentDescription = "التالي",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                        IconButton(onClick = { VyroPlayerHost.cycleRepeatMode() }) {
+                            Icon(
+                                if (repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "تكرار",
+                                tint = if (repeat != RepeatMode.OFF) VyroColors.PrimarySoft else VyroColors.TextSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            // Primary Controls
+            // ONE Single Sleek "استوديو الصوت" Pill Button (Matches 2_now_playing.png!)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(27.dp))
+                    .background(Color(0x24FFFFFF))
+                    .clickable(onClick = onOpenSoundStudio)
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { VyroPlayerHost.toggleShuffle() }) {
-                    Icon(
-                        Icons.Rounded.Shuffle,
-                        contentDescription = "عشوائي",
-                        tint = if (shuffle) VyroColors.VioletSoft else VyroColors.TextSecondary
-                    )
-                }
-                IconButton(onClick = { VyroPlayerHost.skipPrevious(context) }) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "السابق", tint = Color.White, modifier = Modifier.size(34.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(VyroColors.Violet)
-                        .clickable { VyroPlayerHost.togglePlayPause(context) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "تشغيل",
-                        tint = Color.White,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-                IconButton(onClick = { VyroPlayerHost.skipNext(context) }) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "التالي", tint = Color.White, modifier = Modifier.size(34.dp))
-                }
-                IconButton(onClick = { VyroPlayerHost.cycleRepeatMode() }) {
-                    Icon(
-                        if (repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "تكرار",
-                        tint = if (repeat != RepeatMode.OFF) VyroColors.VioletSoft else VyroColors.TextSecondary
-                    )
-                }
-            }
-
-            // Quick Studio Chips (8D, Speed, Sleep Timer)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                FilterChip(
-                    selected = is8D,
-                    onClick = { VyroPlayerHost.set8DEnabled(!is8D) },
-                    label = { Text("صوت 8D", fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.SurroundSound, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                )
-                FilterChip(
-                    selected = speed != 1.0f,
-                    onClick = {
-                        val next = when (speed) {
-                            1.0f -> 1.25f
-                            1.25f -> 1.5f
-                            1.5f -> 0.85f
-                            else -> 1.0f
-                        }
-                        VyroPlayerHost.setPlaybackSpeed(next)
-                    },
-                    label = { Text("${speed}x", fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                )
-                FilterChip(
-                    selected = sleepMs > 0L,
-                    onClick = {
-                        val nextMin = if (sleepMs > 0L) 0 else 30
-                        VyroPlayerHost.setSleepTimerMinutes(nextMin)
-                    },
-                    label = {
-                        Text(
-                            if (sleepMs > 0L) "${(sleepMs / 60000L) + 1}د" else "مؤقت",
-                            fontSize = 12.sp
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (is8DActive) "استوديو الصوت • 8D مُفعّل" else "استوديو الصوت",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
     }
 }
 
+// ============================================================
+// UNIFIED SOUND STUDIO SHEET (ALL Audio Controls in ONE Organized Place + (i) Info Icons)
+// ============================================================
 @Composable
-private fun VyroStudioScreen(
+private fun VyroSoundStudioSheet(
     context: Context,
-    bgStyle: VyroBackground,
-    widgetStyle: VyroWidgetStyle,
-    onSelectBg: (VyroBackground) -> Unit,
-    onSelectWidget: (VyroWidgetStyle) -> Unit
+    onDismiss: () -> Unit,
+    onShowInfo: (String, String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    val is8D by VyroPlayerHost.is8DEnabled.collectAsState()
-    val eqEnabled by VyroPlayerHost.eqEnabled.collectAsState()
-    val eqBands by VyroPlayerHost.eqBands.collectAsState()
-    val bass by VyroPlayerHost.bassStrength.collectAsState()
-    val virt by VyroPlayerHost.virtualizerStrength.collectAsState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dspVer by VyroPlayerHost.dspUiVersion.collectAsState()
     val speed by VyroPlayerHost.playbackSpeed.collectAsState()
+    val pitch by VyroPlayerHost.playbackPitch.collectAsState()
     val sleepMs by VyroPlayerHost.sleepRemainingMs.collectAsState()
 
+    val is8D = remember(dspVer) { VyroDspController.spatial8DEnabled }
+    val eqOn = remember(dspVer) { VyroDspController.eqEnabled }
+    val activePreset = remember(dspVer) { VyroDspController.activePresetId }
+    val bands = remember(dspVer) {
+        listOf(
+            VyroDspController.band0,
+            VyroDspController.band1,
+            VyroDspController.band2,
+            VyroDspController.band3,
+            VyroDspController.band4
+        )
+    }
+    val bass = remember(dspVer) { VyroDspController.bassStrength }
+    val lux = remember(dspVer) { VyroDspController.luxuryTone }
+    val vocal = remember(dspVer) { VyroDspController.vocalClarity }
+    val virt = remember(dspVer) { VyroDspController.virtualizerStrength }
+    val mega = remember(dspVer) { VyroDspController.loudnessGain }
+
+    val bandLabels = listOf("62Hz", "230Hz", "910Hz", "3.6kHz", "13.5kHz")
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = VyroColors.Surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("استوديو الصوت TITAN", color = VyroColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    VyroInfoButton(onClick = {
+                        onShowInfo(
+                            "استوديو الصوت TITAN",
+                            "ده محرك صوت حقيقي بيعالج الصوت لحظة بلحظة بدون أي غروشة أو تشويش، وبيشتغل على سماعة الموبايل، الهاندفري، الإيربودز، وحتى سماعات العربية."
+                        )
+                    })
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = VyroColors.TextSecondary)
+                }
+            }
+
+            // Section 1: Real 8D Spatial Engine
+            VyroTonalCard(containerColor = VyroColors.SurfaceElevated, cornerRadius = 20.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = VyroColors.Cyan, modifier = Modifier.size(26.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("الصوت المحيطي 8D", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                VyroInfoButton(onClick = {
+                                    onShowInfo(
+                                        "الصوت المحيطي 8D",
+                                        "بيخلي الموسيقى تلف حولين راسك بزاوية 360 درجة كأنك قاعد في حفلة حية أو استوديو. ألبس السماعة (الإيربودز أو الهاندفري) وفعّله عشان تحس بالفرق الكامل!"
+                                    )
+                                })
+                            }
+                            Text("يدور الصوت حولك بصدى قاعة نقي", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                    Switch(
+                        checked = is8D,
+                        onCheckedChange = { VyroPlayerHost.set8DEnabled(context, it) }
+                    )
+                }
+            }
+
+            // Section 2: 12 Studio Presets
+            VyroTonalCard(containerColor = VyroColors.SurfaceElevated, cornerRadius = 20.dp) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("أوضاع الصوت الجاهزة (12 وضع)", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        VyroInfoButton(onClick = {
+                            onShowInfo(
+                                "الأوضاع الجاهزة (Presets)",
+                                "اختيارات مظبوطة جاهزة لكل نوع موسيقى أو مكان — زي «فونك / Phonk» للبيز القوي، «صوت فخم» للدفء والوضوح، أو «السيارة» لصوت عالي ونقي في الطريق."
+                            )
+                        })
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(VyroDspController.presets, key = { it.id }) { preset ->
+                            val sel = preset.id == activePreset
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (sel) VyroColors.Primary else Color(0x1EFFFFFF))
+                                    .clickable { VyroPlayerHost.applyPreset(context, preset) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Text(
+                                    preset.label,
+                                    color = if (sel) Color.White else VyroColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 3: 5-Band Equalizer
+            VyroTonalCard(containerColor = VyroColors.SurfaceElevated, cornerRadius = 20.dp) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("المعادل الصوتي (5 قنوات)", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            VyroInfoButton(onClick = {
+                                onShowInfo(
+                                    "المعادل الصوتي (5 قنوات)",
+                                    "بيخليك تتحكم في كل طبقة من الصوت لوحدها: 62Hz و230Hz للبيز والطبول التقيلة، 910Hz لصوت المغني، و3.6kHz و13.5kHz للتفاصيل العالية والوضوح."
+                                )
+                            })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { VyroPlayerHost.resetEq(context) }) {
+                                Text("تصفير", color = VyroColors.PrimarySoft, fontSize = 12.sp)
+                            }
+                            Switch(checked = eqOn, onCheckedChange = { VyroPlayerHost.setEqEnabled(context, it) })
+                        }
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        bands.forEachIndexed { idx, v ->
+                            val dbVal = (v * 7.5f)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = bandLabels[idx],
+                                    color = VyroColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.width(56.dp)
+                                )
+                                Slider(
+                                    value = v,
+                                    onValueChange = { VyroPlayerHost.setEqBand(context, idx, it) },
+                                    valueRange = -1f..1f,
+                                    enabled = eqOn,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%+.1f", dbVal),
+                                    color = VyroColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.width(42.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 4: TITAN Zero-Distortion Enhancers
+            VyroTonalCard(containerColor = VyroColors.SurfaceElevated, cornerRadius = 20.dp) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("محسّنات الصوت الفاخرة", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        TextButton(onClick = { VyroPlayerHost.resetEnhancers(context) }) {
+                            Text("تصفير", color = VyroColors.PrimarySoft, fontSize = 12.sp)
+                        }
+                    }
+
+                    EnhancerSliderRow(
+                        label = "تعزيز البيز (Sub-Bass)",
+                        value = bass,
+                        onValueChange = { VyroPlayerHost.setBass(context, it) },
+                        onInfo = { onShowInfo("تعزيز البيز (Sub-Bass)", "بيقوّي الدق والبيز العميق في الأغنية من غير ما يخلي السماعة تغروش أو تشرّخ.") }
+                    )
+                    EnhancerSliderRow(
+                        label = "الصوت الفخم (Luxury Tone)",
+                        value = lux,
+                        onValueChange = { VyroPlayerHost.setLuxuryTone(context, it) },
+                        onInfo = { onShowInfo("الصوت الفخم (Luxury Tone)", "بيدّي الموسيقى دفء مخملي ولمعة ناعمة في التفاصيل العالية زي سماعات الاستوديو الغالية.") }
+                    )
+                    EnhancerSliderRow(
+                        label = "نقاء صوت المغني (Vocal)",
+                        value = vocal,
+                        onValueChange = { VyroPlayerHost.setVocalClarity(context, it) },
+                        onInfo = { onShowInfo("نقاء صوت المغني", "بيبرز صوت المغني والكلام بوضوح فوق المزيكا، ممتاز جداً للراب والبودكاست والأغاني اللي صوتها واطي.") }
+                    )
+                    EnhancerSliderRow(
+                        label = "اتساع المسرح (3D Stage)",
+                        value = virt,
+                        onValueChange = { VyroPlayerHost.setVirtualizer(context, it) },
+                        onInfo = { onShowInfo("اتساع المسرح (3D Stage)", "بيوسّع مجال الصوت يمين وشمال عشان تحس إن الآلات متوزعة في مساحة أوسع مش محشورة في نقطة واحدة.") }
+                    )
+                    EnhancerSliderRow(
+                        label = "الصوت المضخّم (Mega Amp)",
+                        value = mega,
+                        onValueChange = { VyroPlayerHost.setMegaAmp(context, it) },
+                        onInfo = { onShowInfo("الصوت المضخّم (Mega Amp)", "بيرفع مستوى صوت الأغاني الواطية بأمان مع مُحدّد ذكي يمنع التشويش على السماعة.") }
+                    )
+                }
+            }
+
+            // Section 5: Speed, Pitch & Sleep Timer
+            VyroTonalCard(containerColor = VyroColors.SurfaceElevated, cornerRadius = 20.dp) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("السرعة والنبرة ومؤقت النوم", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        VyroInfoButton(onClick = {
+                            onShowInfo(
+                                "السرعة والنبرة ومؤقت النوم",
+                                "تقدر تسرّع أو تبطّأ الأغنية (ممتاز للـ Slowed أو Sped Up)، وتتحكم في تخانة أو رفيع الصوت (Pitch)، وتظبط مؤقت النوم عشان التطبيق يقف لوحده بعد ما تنام."
+                            )
+                        })
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("السرعة", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                                Text(String.format(Locale.US, "%.2fx", speed), color = VyroColors.PrimarySoft, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Slider(value = speed, onValueChange = { VyroPlayerHost.setPlaybackSpeed(it) }, valueRange = 0.5f..2.0f)
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("النبرة (Pitch)", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                                Text(String.format(Locale.US, "%.2fx", pitch), color = VyroColors.PrimarySoft, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Slider(value = pitch, onValueChange = { VyroPlayerHost.setPlaybackPitch(it) }, valueRange = 0.6f..1.5f)
+                        }
+                    }
+
+                    Text(
+                        text = if (sleepMs > 0L) "مؤقت النوم: متبقي ${(sleepMs / 60000L) + 1} دقيقة" else "مؤقت النوم (إيقاف تلقائي):",
+                        color = VyroColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val options = listOf(0 to "إيقاف", 15 to "15 دقيقة", 30 to "30 دقيقة", 45 to "45 دقيقة", 60 to "60 دقيقة")
+                        items(options) { (min, label) ->
+                            val isSelected = (min == 0 && sleepMs == 0L) || (min > 0 && sleepMs in ((min - 14) * 60000L)..(min * 60000L))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSelected) VyroColors.Primary else Color(0x1EFFFFFF))
+                                    .clickable { VyroPlayerHost.setSleepTimerMinutes(min) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnhancerSliderRow(
+    label: String,
+    value: Int,
+    onValueChange: (Int) -> Unit,
+    onInfo: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, color = VyroColors.TextPrimary, fontSize = 13.sp)
+                VyroInfoButton(onClick = onInfo)
+            }
+            Text("$value%", color = VyroColors.PrimarySoft, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Slider(
+                value = value.toFloat(),
+                onValueChange = { onValueChange(it.toInt()) },
+                valueRange = 0f..100f
+            )
+        }
+    }
+}
+
+// ============================================================
+// LYRICS DIALOG (Reads local .lrc / .txt + offline edit/save)
+// ============================================================
+@Composable
+private fun VyroLyricsDialog(
+    context: Context,
+    track: AudioTrack,
+    onDismiss: () -> Unit
+) {
+    val initial = remember(track.id) {
+        val saved = VyroPrefs.getCustomLyrics(context, track.id)
+        if (saved.isNotBlank()) saved else readSidecarLyrics(track.filePath) ?: ""
+    }
+    var editing by remember { mutableStateOf(initial.isBlank()) }
+    var draft by remember { mutableStateOf(initial) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VyroColors.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("كلمات: ${track.title}", color = VyroColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (editing) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = { Text("اكتب أو الصق كلمات الأغنية هنا لتعمل بدون إنترنت...") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp)
+                    )
+                } else {
+                    Text(
+                        text = draft.ifBlank { "لا توجد كلمات محفوظة لهذه الأغنية بعد." },
+                        color = VyroColors.TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 24.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (editing) {
+                Button(onClick = {
+                    VyroPrefs.saveCustomLyrics(context, track.id, draft.trim())
+                    editing = false
+                }) { Text("حفظ") }
+            } else {
+                TextButton(onClick = { editing = true }) { Text("تعديل", color = VyroColors.PrimarySoft) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إغلاق") }
+        }
+    )
+}
+
+private fun readSidecarLyrics(filePath: String?): String? {
+    if (filePath.isNullOrBlank()) return null
+    return runCatching {
+        val f = File(filePath)
+        val parent = f.parentFile ?: return null
+        val base = f.nameWithoutExtension
+        val target = listOf(File(parent, "$base.lrc"), File(parent, "$base.txt")).firstOrNull { it.exists() } ?: return null
+        target.readText().replace(Regex("\\[\\d+:\\d+(\\.\\d+)?]"), "").trim()
+    }.getOrNull()
+}
+
+// ============================================================
+// SETTINGS & BLUETOOTH SCREEN (Grouped Clean Sections + 5 Real Wallpapers + (i) Info Icons)
+// ============================================================
+@Composable
+private fun VyroSettingsScreen(
+    context: Context,
+    wallpaper: VyroWallpaper,
+    widgetStyle: VyroWidgetStyle,
+    onSelectWallpaper: (VyroWallpaper) -> Unit,
+    onSelectWidget: (VyroWidgetStyle) -> Unit,
+    onOpenSoundStudio: () -> Unit,
+    onShowInfo: (String, String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var btDevice by remember { mutableStateOf(VyroBluetoothHelper.getConnectedAudioDevice(context)) }
+    var preferSw by remember { mutableStateOf(VyroPrefs.getPreferSoftwareVideo(context)) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
-    val bandLabels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
-    val presets = listOf("Flat", "Phonk", "Bass", "Vocal", "Cinema", "Electronic")
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 165.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 190.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text("استوديو VYRO 6.0", color = VyroColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text("المعادل الصوتي، صوت 8D، الخلفيات، والويدجت", color = VyroColors.TextSecondary, fontSize = 12.sp)
+            Text("الإعدادات", color = VyroColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("تخصيص المظهر، البلوتوث، الويدجت، والتحديثات", color = VyroColors.TextSecondary, fontSize = 12.sp)
         }
 
-        // 8D & Audio Engine Card
+        // 1. Bluetooth Center Card
         item {
-            VyroGlassCard(modifier = Modifier.fillMaxWidth()) {
+            VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.BluetoothAudio, contentDescription = null, tint = VyroColors.Cyan)
+                            Text("مركز البلوتوث والأجهزة", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            VyroInfoButton(onClick = {
+                                onShowInfo(
+                                    "مركز البلوتوث والأجهزة",
+                                    "بيعرض السماعة أو نظام العربية المتصل بالموبايل دلوقتي ونسبة البطارية بتاعتها لو الجهاز بيدعمها، ويفتحلك إعدادات البلوتوث بضغطة واحدة."
+                                )
+                            })
+                        }
+                        IconButton(onClick = { btDevice = VyroBluetoothHelper.getConnectedAudioDevice(context) }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "فحص", tint = VyroColors.TextSecondary)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(VyroColors.SurfaceElevated)
+                            .clickable {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                            }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = btDevice?.name ?: "لا يوجد جهاز بلوتوث متصل حالياً",
+                                color = VyroColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = btDevice?.batteryPercent?.let { "البطارية: $it% • متصل الآن" }
+                                    ?: if (btDevice != null) "متصل وجاهز للتشغيل" else "اضغط لفتح إعدادات البلوتوث وتوصيل سماعتك",
+                                color = if (btDevice != null) VyroColors.Emerald else VyroColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = VyroColors.TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // 2. Real Bundled Wallpapers Picker (5 real high-res WebP wallpapers + Dynamic + OLED)
+        item {
+            VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = VyroColors.Cyan)
-                            Column {
-                                Text("محرك الصوت المحيطي 8D", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text("يدور الصوت حول رأسك بسلاسة حقيقية", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                        }
-                        Switch(checked = is8D, onCheckedChange = { VyroPlayerHost.set8DEnabled(it) })
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = VyroColors.PrimarySoft)
+                        Text("خلفيات التطبيق الحقيقية", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        VyroInfoButton(onClick = {
+                            onShowInfo(
+                                "خلفيات التطبيق الحقيقية",
+                                "5 خلفيات حقيقية عالية الدقة مدمجة جوه التطبيق (بدون إنترنت) بتغيّر شكل التطبيق بالكامل، بالإضافة لخيار «توهّج الغلاف الحي» اللي بيلوّن الخلفية على حسب صورة الأغنية اللي شغالة."
+                            )
+                        })
                     }
 
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(VyroColors.Border))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("المعادل الصوتي (5-Band EQ)", color = VyroColors.TextPrimary, fontWeight = FontWeight.SemiBold)
-                        Switch(checked = eqEnabled, onCheckedChange = { VyroPlayerHost.setEqEnabled(it) })
-                    }
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(presets) { p ->
-                            OutlinedButton(
-                                onClick = { VyroPlayerHost.applyEqPreset(p) },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(VyroWallpaper.entries) { wp ->
+                            val selected = wp == wallpaper
+                            Column(
+                                modifier = Modifier
+                                    .width(104.dp)
+                                    .clickable { onSelectWallpaper(wp) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(p, fontSize = 12.sp, color = VyroColors.VioletSoft)
+                                Box(
+                                    modifier = Modifier
+                                        .width(104.dp)
+                                        .height(152.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(
+                                            when (wp) {
+                                                VyroWallpaper.DYNAMIC_GLOW -> Brush.verticalGradient(listOf(VyroColors.Primary, Color(0xFF141521)))
+                                                else -> Brush.verticalGradient(listOf(Color.Black, Color(0xFF101118)))
+                                            }
+                                        )
+                                        .then(
+                                            if (selected) Modifier.border(2.5.dp, VyroColors.Primary, RoundedCornerShape(18.dp))
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (wp.drawableRes != null) {
+                                        Image(
+                                            painter = painterResource(id = wp.drawableRes),
+                                            contentDescription = wp.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            if (wp == VyroWallpaper.DYNAMIC_GLOW) Icons.Rounded.AutoAwesome else Icons.Rounded.DarkMode,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(VyroColors.Primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = wp.title,
+                                    color = if (selected) VyroColors.PrimarySoft else VyroColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        }
-                    }
-
-                    eqBands.forEachIndexed { idx, level ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(bandLabels.getOrElse(idx) { "" }, color = VyroColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.width(46.dp))
-                            Slider(
-                                value = level.toFloat(),
-                                onValueChange = { VyroPlayerHost.setEqBand(idx, it.toInt()) },
-                                valueRange = -1200f..1200f,
-                                modifier = Modifier.weight(1f),
-                                colors = SliderDefaults.colors(thumbColor = VyroColors.VioletSoft, activeTrackColor = VyroColors.Violet)
-                            )
-                            Text("${level / 100}dB", color = VyroColors.TextPrimary, fontSize = 11.sp, modifier = Modifier.width(38.dp))
-                        }
-                    }
-
-                    Text("تعزيز الباص (Bass Boost): ${bass / 10}%", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    Slider(
-                        value = bass.toFloat(),
-                        onValueChange = { VyroPlayerHost.setBassBoost(it.toInt()) },
-                        valueRange = 0f..1000f
-                    )
-
-                    Text("اتساع المسرح (Virtualizer): ${virt / 10}%", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    Slider(
-                        value = virt.toFloat(),
-                        onValueChange = { VyroPlayerHost.setVirtualizer(it.toInt()) },
-                        valueRange = 0f..1000f
-                    )
-
-                    Text("سرعة التشغيل: ${String.format(java.util.Locale.US, "%.2fx", speed)}", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    Slider(
-                        value = speed,
-                        onValueChange = { VyroPlayerHost.setPlaybackSpeed(it) },
-                        valueRange = 0.5f..2.0f
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("مؤقت النوم:", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                        listOf(0 to "إيقاف", 15 to "15د", 30 to "30د", 60 to "60د").forEach { (min, label) ->
-                            FilterChip(
-                                selected = (min == 0 && sleepMs == 0L) || (min > 0 && sleepMs > 0L && (sleepMs / 60000L) <= min && (sleepMs / 60000L) > min - 16),
-                                onClick = { VyroPlayerHost.setSleepTimerMinutes(min) },
-                                label = { Text(label, fontSize = 11.sp) }
-                            )
                         }
                     }
                 }
             }
         }
 
-        // 5 Backgrounds Selector
+        // 3. Single Clean Entry to Audio Studio (no scattered sliders!)
         item {
-            VyroGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("الخلفيات الحية (5 أنماط)", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    VyroBackground.entries.forEach { bg ->
-                        val active = bg == bgStyle
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) VyroColors.Violet.copy(alpha = 0.22f) else Color(0x14FFFFFF))
-                                .border(1.dp, if (active) VyroColors.VioletSoft else Color.Transparent, RoundedCornerShape(14.dp))
-                                .clickable { onSelectBg(bg) }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(bg.title, color = VyroColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(bg.subtitle, color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            if (active) Icon(Icons.Rounded.Check, contentDescription = null, tint = VyroColors.VioletSoft)
-                        }
+            VyroTonalCard(modifier = Modifier.fillMaxWidth(), onClick = onOpenSoundStudio) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(VyroColors.Primary.copy(alpha = 0.20f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = VyroColors.PrimarySoft)
                     }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("استوديو الصوت TITAN", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("الصوت المحيطي 8D • المعادل 5 قنوات • 12 وضع • مؤقت النوم", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = VyroColors.TextSecondary)
                 }
             }
         }
 
-        // 14 Widget Styles Selector
+        // 4. Video Decoder Preference
         item {
-            VyroGlassCard(modifier = Modifier.fillMaxWidth()) {
+            VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("إجبار الفك البرمجي للفيديو (SW)", color = VyroColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            VyroInfoButton(onClick = {
+                                onShowInfo(
+                                    "الفك العتادي (HW) مقابل البرمجي (SW)",
+                                    "في الطبيعي خليها مقفولة (HW) عشان الفيديوهات تشتغل بأعلى سرعة وأقل استهلاك بطارية. لو في فيديو صيغته غريبة أو جودته مش شغالة على موبايلك، فعّل (SW) وهيشغّلهولك بالمعالج غصب عن النظام."
+                                )
+                            })
+                        }
+                        Text("مفيد للصيغ النادرة أو الفيديوهات التي لا يدعمها الجهاز", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = preferSw,
+                        onCheckedChange = {
+                            preferSw = it
+                            VyroPrefs.setPreferSoftwareVideo(context, it)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 5. 14 Widget Styles (Wide clean cards — zero clipped text!)
+        item {
+            VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("أشكال الويدجت (14 تصميم للشاشة الرئيسية)", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Widgets, contentDescription = null, tint = VyroColors.Amber)
+                        Text("أشكال الويدجت (14 تصميم)", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        VyroInfoButton(onClick = {
+                            onShowInfo(
+                                "ويدجت الشاشة الرئيسية",
+                                "اضغط مطولاً على شاشة موبايلك الرئيسية ← الأدوات المصغّرة (Widgets) ← اختار VYRO Music 6.0، وتقدر تغيّر شكله وألوانه من هنا في أي وقت."
+                            )
+                        })
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(VyroWidgetStyle.entries) { style ->
                             val selected = style == widgetStyle
                             Column(
                                 modifier = Modifier
-                                    .width(120.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(style.startColor), Color(style.endColor))
-                                        )
-                                    )
-                                    .border(
-                                        if (selected) 2.dp else 1.dp,
-                                        if (selected) VyroColors.VioletSoft else VyroColors.Border,
-                                        RoundedCornerShape(16.dp)
+                                    .width(138.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Brush.linearGradient(listOf(Color(style.startColor), Color(style.endColor))))
+                                    .then(
+                                        if (selected) Modifier.border(2.dp, VyroColors.Primary, RoundedCornerShape(18.dp))
+                                        else Modifier
                                     )
                                     .clickable { onSelectWidget(style) }
-                                    .padding(12.dp),
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
                                     if (style.isSquare) "مربع" else "عريض",
                                     color = Color(style.accentColor),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(style.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(
+                                    style.label,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -1154,15 +1835,19 @@ private fun VyroStudioScreen(
             }
         }
 
-        // Direct GitHub Updater & About
+        // 6. Updates & About
         item {
-            VyroGlassCard(modifier = Modifier.fillMaxWidth()) {
+            VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = VyroColors.Emerald)
-                        Column {
-                            Text("تحديثات VYRO المباشرة", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text("الإصدار المثبّت: v${VyroUpdater.currentVersionName(context)} • تطوير: محمد طارق", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_vyro_brand),
+                            contentDescription = null,
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("VYRO Music v${VyroUpdater.currentVersionName(context)}", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("تطوير محمد طارق • بدون إعلانات", color = VyroColors.TextSecondary, fontSize = 12.sp)
                         }
                     }
 
@@ -1173,22 +1858,16 @@ private fun VyroStudioScreen(
                                 VyroUpdater.checkForUpdate(context)
                                     .onSuccess { info ->
                                         updateInfo = info
-                                        updateStatus = if (info.isNewer) {
-                                            "يتوفر تحديث جديد: ${info.latestTag}"
-                                        } else {
-                                            "أنت تستخدم أحدث إصدار (${info.latestTag}) ✓"
-                                        }
+                                        updateStatus = if (info.isNewer) "يتوفر تحديث جديد: ${info.latestTag}" else "أنت على أحدث إصدار (${info.latestTag}) ✓"
                                     }
-                                    .onFailure { e ->
-                                        updateStatus = e.localizedMessage
-                                    }
+                                    .onFailure { e -> updateStatus = e.localizedMessage }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Violet)
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                     ) {
-                        Text("فحص التحديثات الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("فحص التحديثات المباشرة", color = Color.White, fontWeight = FontWeight.Bold)
                     }
 
                     updateStatus?.let { Text(it, color = VyroColors.TextSecondary, fontSize = 12.sp) }
@@ -1197,12 +1876,11 @@ private fun VyroStudioScreen(
                         Button(
                             onClick = {
                                 scope.launch {
-                                    VyroUpdater.downloadAndInstall(context, info.apkUrl) { p ->
-                                        downloadProgress = p
-                                    }
+                                    VyroUpdater.downloadAndInstall(context, info.apkUrl) { p -> downloadProgress = p }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(18.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Emerald)
                         ) {
                             Text("تنزيل وتثبيت ${info.latestTag}", color = Color.Black, fontWeight = FontWeight.Bold)

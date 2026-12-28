@@ -13,9 +13,7 @@ import android.widget.RemoteViews
 class VyroWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        appWidgetIds.forEach { id ->
-            updateSingleWidget(context, appWidgetManager, id)
-        }
+        appWidgetIds.forEach { id -> updateSingleWidget(context, appWidgetManager, id) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,7 +21,7 @@ class VyroWidgetProvider : AppWidgetProvider() {
         when (intent.action) {
             ACTION_PLAY_PAUSE -> VyroPlayerHost.togglePlayPause(context)
             ACTION_NEXT -> VyroPlayerHost.skipNext(context)
-            ACTION_PREV -> VyroPlayerHost.skipPrevious(context)
+            ACTION_PREV -> VyroPlayerHost.skipPrevious(context, forcePreviousTrack = true)
         }
     }
 
@@ -49,6 +47,7 @@ class VyroWidgetProvider : AppWidgetProvider() {
             val playIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
 
             views.setImageViewBitmap(R.id.widget_bg, createStyleBackgroundBitmap(style))
+            val cachedArt = track?.let { VyroArtworkCache.getCached(it.id) }
 
             if (style.isSquare) {
                 views.setViewVisibility(R.id.widget_wide_box, View.GONE)
@@ -56,18 +55,20 @@ class VyroWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_title_square, title)
                 views.setTextViewText(R.id.widget_artist_square, artist)
                 views.setImageViewResource(R.id.widget_play_square, playIcon)
+                if (cachedArt != null) views.setImageViewBitmap(R.id.widget_art_square, roundBitmap(cachedArt))
+                else views.setImageViewResource(R.id.widget_art_square, R.drawable.ic_vyro_fg)
             } else {
                 views.setViewVisibility(R.id.widget_wide_box, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_square_box, View.GONE)
                 views.setTextViewText(R.id.widget_title_wide, title)
                 views.setTextViewText(R.id.widget_artist_wide, artist)
                 views.setImageViewResource(R.id.widget_play_wide, playIcon)
+                if (cachedArt != null) views.setImageViewBitmap(R.id.widget_art_wide, roundBitmap(cachedArt))
+                else views.setImageViewResource(R.id.widget_art_wide, R.drawable.ic_vyro_fg)
             }
 
             val openIntent = PendingIntent.getActivity(
-                context,
-                100,
-                Intent(context, MainActivity::class.java),
+                context, 100, Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.widget_root, openIntent)
@@ -89,11 +90,20 @@ class VyroWidgetProvider : AppWidgetProvider() {
         private fun actionPendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
             val intent = Intent(context, VyroWidgetProvider::class.java).apply { this.action = action }
             return PendingIntent.getBroadcast(
-                context,
-                reqCode,
-                intent,
+                context, reqCode, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+        }
+
+        private fun roundBitmap(src: Bitmap): Bitmap {
+            val size = 180
+            val scaled = Bitmap.createScaledBitmap(src, size, size, true)
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            c.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 28f, 28f, paint)
+            return out
         }
 
         private fun createStyleBackgroundBitmap(style: VyroWidgetStyle): Bitmap {
@@ -101,7 +111,7 @@ class VyroWidgetProvider : AppWidgetProvider() {
             val h = if (style.isSquare) 480 else 200
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            val rect = RectF(4f, 4f, w - 4f, h - 4f)
+            val rect = RectF(2f, 2f, w - 2f, h - 2f)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, w.toFloat(), h.toFloat(),
@@ -110,13 +120,6 @@ class VyroWidgetProvider : AppWidgetProvider() {
                 )
             }
             canvas.drawRoundRect(rect, 44f, 44f, paint)
-
-            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = 3f
-                color = (style.accentColor and 0x00FFFFFF) or 0x55000000
-            }
-            canvas.drawRoundRect(rect, 44f, 44f, border)
             return bmp
         }
     }
