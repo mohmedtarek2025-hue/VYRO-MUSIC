@@ -1,6 +1,7 @@
 package com.mohamedtarek.vyromusic
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,12 +53,6 @@ data class CloudUser(
     val photoUrl: String?
 )
 
-data class ConnectedBtDevice(
-    val name: String,
-    val address: String,
-    val batteryPercent: Int? // -1 or null if unavailable
-)
-
 enum class VyroTab(val label: String) {
     HOME("الموسيقى"),
     VIDEOS("الفيديو"),
@@ -68,6 +63,8 @@ enum class VyroTab(val label: String) {
 enum class LibraryFilter(val label: String) {
     ALL("الكل"),
     FAVORITES("المفضلة"),
+    RECENT("الأخيرة"),
+    TOP_PLAYED("الأكثر تشغيلاً"),
     PLAYLISTS("القوائم"),
     FOLDERS("المجلدات"),
     ARTISTS("الفنانون")
@@ -97,7 +94,8 @@ enum class VyroWidgetStyle(
     val isSquare: Boolean,
     val startColor: Int,
     val endColor: Int,
-    val accentColor: Int
+    val accentColor: Int,
+    val isCircleCover: Boolean = false
 ) {
     OLED_GLASS(0, "زجاج OLED", false, 0xE610121C.toInt(), 0xE61B1530.toInt(), 0xFF8A5CF6.toInt()),
     VIOLET_PULSE(1, "نبض بنفسجي", false, 0xF025144D.toInt(), 0xF00D0E18.toInt(), 0xFFB794FF.toInt()),
@@ -108,14 +106,97 @@ enum class VyroWidgetStyle(
     AMBER_STUDIO(6, "استوديو دافئ", false, 0xEB26180C.toInt(), 0xEB120E10.toInt(), 0xFFFBBF24.toInt()),
     PURE_BLACK(7, "أسود نقي", false, 0xFF000000.toInt(), 0xFF08090D.toInt(), 0xFF8A5CF6.toInt()),
     SQUARE_GLOW(8, "مربع متوهج", true, 0xF01C1338.toInt(), 0xF0090A0F.toInt(), 0xFF8A5CF6.toInt()),
-    SQUARE_VINYL(9, "مربع فينيل", true, 0xF214151E.toInt(), 0xF20A0B10.toInt(), 0xFFE2E8F0.toInt()),
+    SQUARE_VINYL(9, "مربع فينيل", true, 0xF214151E.toInt(), 0xF20A0B10.toInt(), 0xFFE2E8F0.toInt(), isCircleCover = true),
     SQUARE_OCEAN(10, "مربع محيطي", true, 0xF00C2236.toInt(), 0xF0090C14.toInt(), 0xFF38BDF8.toInt()),
-    SQUARE_CRIMSON(11, "مربع قرمزي", true, 0xF030101D.toInt(), 0xF00C0A12.toInt(), 0xFFFB7185.toInt()),
+    SQUARE_CRIMSON(11, "مربع قرمزي", true, 0xF030101D.toInt(), 0xF00C0A12.toInt(), 0xFFFB7185.toInt(), isCircleCover = true),
     SQUARE_GOLD(12, "مربع ذهبي", true, 0xF02B1F0B.toInt(), 0xF00D0B0A.toInt(), 0xFFFBBF24.toInt()),
-    SQUARE_OLED(13, "مربع OLED", true, 0xFF000000.toInt(), 0xFF0F111A.toInt(), 0xFFA78BFA.toInt());
+    SQUARE_OLED(13, "مربع OLED", true, 0xFF000000.toInt(), 0xFF0F111A.toInt(), 0xFFA78BFA.toInt(), isCircleCover = true);
 
     companion object {
         fun fromId(id: Int): VyroWidgetStyle = entries.firstOrNull { it.id == id } ?: OLED_GLASS
+    }
+}
+
+/**
+ * Type-safe preferences reader (restored from 5.2.1-TITAN) to prevent crashes when upgrading over older versions.
+ */
+object VyroSafePrefs {
+    private fun raw(prefs: SharedPreferences, key: String): Any? =
+        runCatching { prefs.all[key] }.getOrNull()
+
+    fun getString(prefs: SharedPreferences, key: String, def: String): String = when (val v = raw(prefs, key)) {
+        null -> def
+        is String -> v
+        else -> v.toString()
+    }
+
+    fun getInt(prefs: SharedPreferences, key: String, def: Int): Int = when (val v = raw(prefs, key)) {
+        null -> def
+        is Int -> v
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull() ?: v.trim().toFloatOrNull()?.toInt() ?: def
+        else -> def
+    }
+
+    fun getLong(prefs: SharedPreferences, key: String, def: Long): Long = when (val v = raw(prefs, key)) {
+        null -> def
+        is Long -> v
+        is Number -> v.toLong()
+        is String -> v.trim().toLongOrNull() ?: def
+        else -> def
+    }
+
+    fun getFloat(prefs: SharedPreferences, key: String, def: Float): Float = when (val v = raw(prefs, key)) {
+        null -> def
+        is Float -> v
+        is Number -> v.toFloat()
+        is String -> v.trim().toFloatOrNull() ?: def
+        else -> def
+    }
+
+    fun getBoolean(prefs: SharedPreferences, key: String, def: Boolean): Boolean = when (val v = raw(prefs, key)) {
+        null -> def
+        is Boolean -> v
+        is Number -> v.toInt() != 0
+        is String -> v.trim().equals("true", ignoreCase = true) || v.trim() == "1"
+        else -> def
+    }
+
+    fun getLongSet(prefs: SharedPreferences, key: String): Set<Long> {
+        val v = raw(prefs, key) ?: return emptySet()
+        return runCatching {
+            when (v) {
+                is Set<*> -> v.mapNotNull { it?.toString()?.trim()?.toLongOrNull() }.toSet()
+                is String -> {
+                    val t = v.trim()
+                    if (t.startsWith("[")) {
+                        val arr = JSONArray(t)
+                        (0 until arr.length()).mapNotNull { arr.optString(it).toLongOrNull() }.toSet()
+                    } else emptySet()
+                }
+                else -> emptySet()
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    fun getLongList(prefs: SharedPreferences, key: String): List<Long> {
+        val t = getString(prefs, key, "[]").trim()
+        return runCatching {
+            if (t.startsWith("[")) {
+                val arr = JSONArray(t)
+                (0 until arr.length()).mapNotNull { arr.optString(it).toLongOrNull() }
+            } else emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun getPlayCounts(prefs: SharedPreferences): Map<Long, Int> {
+        val t = getString(prefs, "play_counts_json", "{}")
+        return runCatching {
+            val obj = JSONObject(t)
+            val map = mutableMapOf<Long, Int>()
+            obj.keys().forEach { k -> k.toLongOrNull()?.let { id -> map[id] = obj.optInt(k, 0) } }
+            map
+        }.getOrDefault(emptyMap())
     }
 }
 
@@ -123,28 +204,31 @@ object VyroPrefs {
     private const val PREFS_NAME = "vyro_music_v6_prefs"
     private const val KEY_WALLPAPER = "wallpaper_id"
     private const val KEY_WIDGET = "widget_style"
-    private const val KEY_FAVORITES = "favorite_ids"
+    private const val KEY_FAVORITES = "favorite_ids_json"
+    private const val KEY_HIDDEN = "hidden_ids_json"
+    private const val KEY_RECENT = "recent_ids_json"
     private const val KEY_PLAYLISTS = "playlists_json"
-    private const val KEY_LYRICS = "custom_lyrics_json"
-    private const val KEY_WELCOME_601 = "seen_welcome_601"
+    private const val KEY_WELCOME_602 = "seen_welcome_602"
     private const val KEY_SW_VIDEO = "prefer_sw_video"
     private const val KEY_LAST_TRACK_ID = "last_track_id"
     private const val KEY_LAST_POS_MS = "last_pos_ms"
     private const val KEY_LAST_VIDEO_ID = "last_video_id"
     private const val KEY_LAST_VIDEO_POS = "last_video_pos"
+    private const val KEY_STAT_SECONDS = "stat_listen_seconds"
+    private const val KEY_STAT_TRACKS = "stat_tracks_played"
 
-    fun prefs(context: Context) =
+    fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun hasSeenWelcome(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_WELCOME_601, false)
+        VyroSafePrefs.getBoolean(prefs(context), KEY_WELCOME_602, false)
 
     fun markWelcomeSeen(context: Context) {
-        prefs(context).edit().putBoolean(KEY_WELCOME_601, true).apply()
+        prefs(context).edit().putBoolean(KEY_WELCOME_602, true).apply()
     }
 
     fun getWallpaper(context: Context): VyroWallpaper {
-        val name = prefs(context).getString(KEY_WALLPAPER, VyroWallpaper.AURORA.name)
+        val name = VyroSafePrefs.getString(prefs(context), KEY_WALLPAPER, VyroWallpaper.AURORA.name)
         return VyroWallpaper.entries.firstOrNull { it.name == name } ?: VyroWallpaper.AURORA
     }
 
@@ -153,14 +237,14 @@ object VyroPrefs {
     }
 
     fun getWidgetStyle(context: Context): VyroWidgetStyle =
-        VyroWidgetStyle.fromId(prefs(context).getInt(KEY_WIDGET, 0))
+        VyroWidgetStyle.fromId(VyroSafePrefs.getInt(prefs(context), KEY_WIDGET, 0))
 
     fun setWidgetStyle(context: Context, style: VyroWidgetStyle) {
         prefs(context).edit().putInt(KEY_WIDGET, style.id).apply()
     }
 
     fun getPreferSoftwareVideo(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SW_VIDEO, false)
+        VyroSafePrefs.getBoolean(prefs(context), KEY_SW_VIDEO, false)
 
     fun setPreferSoftwareVideo(context: Context, preferSw: Boolean) {
         prefs(context).edit().putBoolean(KEY_SW_VIDEO, preferSw).apply()
@@ -173,8 +257,8 @@ object VyroPrefs {
             .apply()
     }
 
-    fun getLastTrackId(context: Context): Long = prefs(context).getLong(KEY_LAST_TRACK_ID, -1L)
-    fun getLastPosMs(context: Context): Long = prefs(context).getLong(KEY_LAST_POS_MS, 0L)
+    fun getLastTrackId(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_TRACK_ID, -1L)
+    fun getLastPosMs(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_POS_MS, 0L)
 
     fun saveLastVideo(context: Context, videoId: Long, positionMs: Long) {
         prefs(context).edit()
@@ -183,20 +267,68 @@ object VyroPrefs {
             .apply()
     }
 
-    fun getLastVideoId(context: Context): Long = prefs(context).getLong(KEY_LAST_VIDEO_ID, -1L)
-    fun getLastVideoPos(context: Context): Long = prefs(context).getLong(KEY_LAST_VIDEO_POS, 0L)
+    fun getLastVideoId(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_VIDEO_ID, -1L)
+    fun getLastVideoPos(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_VIDEO_POS, 0L)
 
     fun getFavorites(context: Context): Set<Long> {
-        val raw = prefs(context).getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()
-        return raw.mapNotNull { it.toLongOrNull() }.toSet()
+        val p = prefs(context)
+        val modern = VyroSafePrefs.getLongSet(p, KEY_FAVORITES)
+        val legacy = VyroSafePrefs.getLongSet(p, "favorite_ids")
+        return modern + legacy
     }
 
     fun saveFavorites(context: Context, ids: Set<Long>) {
-        prefs(context).edit().putStringSet(KEY_FAVORITES, ids.map { it.toString() }.toSet()).apply()
+        val arr = JSONArray().apply { ids.forEach { put(it) } }
+        prefs(context).edit().putString(KEY_FAVORITES, arr.toString()).apply()
     }
 
+    fun getHiddenIds(context: Context): Set<Long> =
+        VyroSafePrefs.getLongSet(prefs(context), KEY_HIDDEN)
+
+    fun saveHiddenIds(context: Context, ids: Set<Long>) {
+        val arr = JSONArray().apply { ids.forEach { put(it) } }
+        prefs(context).edit().putString(KEY_HIDDEN, arr.toString()).apply()
+    }
+
+    fun getRecentIds(context: Context): List<Long> =
+        VyroSafePrefs.getLongList(prefs(context), KEY_RECENT)
+
+    fun pushRecentId(context: Context, trackId: Long): List<Long> {
+        val next = (listOf(trackId) + getRecentIds(context).filter { it != trackId }).take(40)
+        val arr = JSONArray().apply { next.forEach { put(it) } }
+        prefs(context).edit().putString(KEY_RECENT, arr.toString()).apply()
+        return next
+    }
+
+    fun getPlayCounts(context: Context): Map<Long, Int> =
+        VyroSafePrefs.getPlayCounts(prefs(context))
+
+    fun incrementPlayCount(context: Context, trackId: Long) {
+        val map = getPlayCounts(context).toMutableMap()
+        map[trackId] = (map[trackId] ?: 0) + 1
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k.toString(), v) }
+        val total = VyroSafePrefs.getInt(prefs(context), KEY_STAT_TRACKS, 0) + 1
+        prefs(context).edit()
+            .putString("play_counts_json", obj.toString())
+            .putInt(KEY_STAT_TRACKS, total)
+            .apply()
+    }
+
+    fun addListeningSeconds(context: Context, deltaSec: Long) {
+        if (deltaSec <= 0L || deltaSec > 10800L) return
+        val cur = VyroSafePrefs.getLong(prefs(context), KEY_STAT_SECONDS, 0L)
+        prefs(context).edit().putLong(KEY_STAT_SECONDS, cur + deltaSec).apply()
+    }
+
+    fun getListeningSeconds(context: Context): Long =
+        VyroSafePrefs.getLong(prefs(context), KEY_STAT_SECONDS, 0L)
+
+    fun getTracksPlayedCount(context: Context): Int =
+        VyroSafePrefs.getInt(prefs(context), KEY_STAT_TRACKS, 0)
+
     fun getPlaylists(context: Context): List<VyroPlaylist> {
-        val raw = prefs(context).getString(KEY_PLAYLISTS, "[]") ?: "[]"
+        val raw = VyroSafePrefs.getString(prefs(context), KEY_PLAYLISTS, "[]")
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
@@ -226,29 +358,25 @@ object VyroPrefs {
         prefs(context).edit().putString(KEY_PLAYLISTS, arr.toString()).apply()
     }
 
-    fun getCustomLyrics(context: Context, trackId: Long): String {
-        val raw = prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"
-        return runCatching { JSONObject(raw).optString(trackId.toString(), "") }.getOrDefault("")
+    fun resetThemeToDefault(context: Context) {
+        setWallpaper(context, VyroWallpaper.AURORA)
     }
 
-    fun saveCustomLyrics(context: Context, trackId: Long, text: String) {
-        val raw = prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"
-        val obj = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
-        obj.put(trackId.toString(), text)
-        prefs(context).edit().putString(KEY_LYRICS, obj.toString()).apply()
+    fun resetWidgetToDefault(context: Context) {
+        setWidgetStyle(context, VyroWidgetStyle.OLED_GLASS)
     }
 
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.1")
+        root.put("version", "6.0.2-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("preferSwVideo", getPreferSoftwareVideo(context))
-        val favArr = JSONArray()
-        getFavorites(context).forEach { favArr.put(it) }
-        root.put("favorites", favArr)
-        root.put("playlists", JSONArray(prefs(context).getString(KEY_PLAYLISTS, "[]") ?: "[]"))
-        root.put("lyrics", JSONObject(prefs(context).getString(KEY_LYRICS, "{}") ?: "{}"))
+        root.put("favorites", JSONArray().apply { getFavorites(context).forEach { put(it) } })
+        root.put("hidden", JSONArray().apply { getHiddenIds(context).forEach { put(it) } })
+        root.put("playlists", JSONArray(VyroSafePrefs.getString(prefs(context), KEY_PLAYLISTS, "[]")))
+        root.put("stat_listen_seconds", getListeningSeconds(context))
+        root.put("stat_tracks_played", getTracksPlayedCount(context))
         return root.toString(2)
     }
 
@@ -258,18 +386,14 @@ object VyroPrefs {
         VyroWallpaper.entries.firstOrNull { it.name == wpName }?.let { setWallpaper(context, it) }
         setWidgetStyle(context, VyroWidgetStyle.fromId(root.optInt("widgetStyle", 0)))
         setPreferSoftwareVideo(context, root.optBoolean("preferSwVideo", false))
-        val favArr = root.optJSONArray("favorites")
-        if (favArr != null) {
-            val favs = (0 until favArr.length()).map { favArr.getLong(it) }.toSet()
-            saveFavorites(context, favs)
+        root.optJSONArray("favorites")?.let { favArr ->
+            saveFavorites(context, (0 until favArr.length()).map { favArr.getLong(it) }.toSet())
         }
-        val plArr = root.optJSONArray("playlists")
-        if (plArr != null) {
+        root.optJSONArray("hidden")?.let { hidArr ->
+            saveHiddenIds(context, (0 until hidArr.length()).map { hidArr.getLong(it) }.toSet())
+        }
+        root.optJSONArray("playlists")?.let { plArr ->
             prefs(context).edit().putString(KEY_PLAYLISTS, plArr.toString()).apply()
-        }
-        val lyrObj = root.optJSONObject("lyrics")
-        if (lyrObj != null) {
-            prefs(context).edit().putString(KEY_LYRICS, lyrObj.toString()).apply()
         }
     }
 }

@@ -19,12 +19,13 @@ import kotlin.math.tanh
 data class VyroAudioPreset(
     val id: String,
     val label: String,
-    val bands: List<Float>, // 5 bands in -1f..1f
+    val bands: List<Float>,
     val bass: Int,
     val virtualizer: Int,
     val luxury: Int,
     val vocal: Int,
-    val loudness: Int
+    val loudness: Int,
+    val enable8D: Boolean = false
 )
 
 object VyroDspController {
@@ -51,9 +52,9 @@ object VyroDspController {
         VyroAudioPreset("cinema", "سينما", listOf(0.60f, 0.25f, 0.10f, 0.40f, 0.75f), 65, 80, 50, 35, 20),
         VyroAudioPreset("vocal", "صوت بشري واضح", listOf(-0.20f, 0.10f, 0.65f, 0.55f, 0.20f), 10, 20, 25, 85, 10),
         VyroAudioPreset("electronic", "إلكتروني", listOf(0.75f, 0.40f, -0.15f, 0.45f, 0.85f), 70, 60, 45, 10, 20),
-        VyroAudioPreset("live", "حفلة حية", listOf(0.45f, 0.20f, 0.15f, 0.45f, 0.60f), 50, 90, 40, 25, 15),
+        VyroAudioPreset("live", "حفلة حية 8D", listOf(0.45f, 0.20f, 0.15f, 0.45f, 0.60f), 50, 90, 40, 25, 15, enable8D = true),
         VyroAudioPreset("night", "هادئ ليلي", listOf(0.20f, 0.10f, -0.15f, -0.10f, 0.15f), 25, 30, 50, 20, 0),
-        VyroAudioPreset("car", "السيارة", listOf(0.70f, 0.35f, 0.15f, 0.40f, 0.65f), 75, 40, 45, 40, 40),
+        VyroAudioPreset("car", "قوة السيارة", listOf(0.65f, 0.35f, 0.12f, 0.35f, 0.55f), 75, 40, 45, 40, 40),
         VyroAudioPreset("earbuds", "سماعات أذن", listOf(0.50f, 0.25f, 0.10f, 0.35f, 0.55f), 55, 65, 60, 30, 15),
         VyroAudioPreset("rock", "روك", listOf(0.65f, 0.30f, -0.10f, 0.50f, 0.75f), 55, 45, 35, 25, 15)
     )
@@ -75,16 +76,34 @@ object VyroDspController {
         luxuryTone = preset.luxury
         vocalClarity = preset.vocal
         loudnessGain = preset.loudness
+        if (preset.enable8D) spatial8DEnabled = true
         bump()
     }
 
-    fun resetEq() {
+    fun applyPresetById(id: String) {
+        presets.firstOrNull { it.id == id }?.let { applyPreset(it) }
+    }
+
+    fun resetAllAudioDefaults() {
+        eqEnabled = true
+        activePresetId = "balanced"
+        band0 = 0f; band1 = 0f; band2 = 0f; band3 = 0f; band4 = 0f
+        bassStrength = 15
+        virtualizerStrength = 10
+        luxuryTone = 10
+        vocalClarity = 0
+        loudnessGain = 0
+        spatial8DEnabled = false
+        bump()
+    }
+
+    fun resetEqOnly() {
         band0 = 0f; band1 = 0f; band2 = 0f; band3 = 0f; band4 = 0f
         activePresetId = "balanced"
         bump()
     }
 
-    fun resetEnhancers() {
+    fun resetEnhancersOnly() {
         bassStrength = 0
         virtualizerStrength = 0
         luxuryTone = 0
@@ -113,21 +132,21 @@ object VyroDspController {
 
     fun loadFromPrefs(prefs: SharedPreferences) {
         runCatching {
-            val arr = JSONArray(prefs.getString("dsp_bands", "[0,0,0,0,0]") ?: "[0,0,0,0,0]")
+            val arr = JSONArray(VyroSafePrefs.getString(prefs, "dsp_bands", "[0,0,0,0,0]"))
             band0 = arr.optDouble(0, 0.0).toFloat().coerceIn(-1f, 1f)
             band1 = arr.optDouble(1, 0.0).toFloat().coerceIn(-1f, 1f)
             band2 = arr.optDouble(2, 0.0).toFloat().coerceIn(-1f, 1f)
             band3 = arr.optDouble(3, 0.0).toFloat().coerceIn(-1f, 1f)
             band4 = arr.optDouble(4, 0.0).toFloat().coerceIn(-1f, 1f)
         }
-        bassStrength = prefs.getInt("dsp_bass", 20).coerceIn(0, 100)
-        virtualizerStrength = prefs.getInt("dsp_virt", 15).coerceIn(0, 100)
-        loudnessGain = prefs.getInt("dsp_loud", 0).coerceIn(0, 100)
-        luxuryTone = prefs.getInt("dsp_lux", 15).coerceIn(0, 100)
-        vocalClarity = prefs.getInt("dsp_vocal", 0).coerceIn(0, 100)
-        spatial8DEnabled = prefs.getBoolean("dsp_8d", false)
-        eqEnabled = prefs.getBoolean("dsp_eq_on", true)
-        activePresetId = prefs.getString("dsp_preset", "balanced") ?: "balanced"
+        bassStrength = VyroSafePrefs.getInt(prefs, "dsp_bass", 20).coerceIn(0, 100)
+        virtualizerStrength = VyroSafePrefs.getInt(prefs, "dsp_virt", 15).coerceIn(0, 100)
+        loudnessGain = VyroSafePrefs.getInt(prefs, "dsp_loud", 0).coerceIn(0, 100)
+        luxuryTone = VyroSafePrefs.getInt(prefs, "dsp_lux", 15).coerceIn(0, 100)
+        vocalClarity = VyroSafePrefs.getInt(prefs, "dsp_vocal", 0).coerceIn(0, 100)
+        spatial8DEnabled = VyroSafePrefs.getBoolean(prefs, "dsp_8d", false)
+        eqEnabled = VyroSafePrefs.getBoolean(prefs, "dsp_eq_on", true)
+        activePresetId = VyroSafePrefs.getString(prefs, "dsp_preset", "balanced")
         bump()
     }
 }
@@ -145,15 +164,10 @@ private class StereoBiquad {
         }
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * freq / sampleRate
-        val cosW0 = cos(w0)
-        val sinW0 = sin(w0)
+        val cosW0 = cos(w0); val sinW0 = sin(w0)
         val alpha = sinW0 / (2.0 * q)
-        val nb0 = 1.0 + alpha * a
-        val nb1 = -2.0 * cosW0
-        val nb2 = 1.0 - alpha * a
-        val na0 = 1.0 + alpha / a
-        val na1 = -2.0 * cosW0
-        val na2 = 1.0 - alpha / a
+        val nb0 = 1.0 + alpha * a; val nb1 = -2.0 * cosW0; val nb2 = 1.0 - alpha * a
+        val na0 = 1.0 + alpha / a; val na1 = -2.0 * cosW0; val na2 = 1.0 - alpha / a
         if (abs(na0) < 1e-9) return
         b0 = nb0 / na0; b1 = nb1 / na0; b2 = nb2 / na0
         a1 = na1 / na0; a2 = na2 / na0
@@ -166,8 +180,7 @@ private class StereoBiquad {
         }
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * freq / sampleRate
-        val cosW0 = cos(w0)
-        val sinW0 = sin(w0)
+        val cosW0 = cos(w0); val sinW0 = sin(w0)
         val alpha = sinW0 / (2.0 * 0.7071)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
         val nb0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
@@ -188,8 +201,7 @@ private class StereoBiquad {
         }
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * freq / sampleRate
-        val cosW0 = cos(w0)
-        val sinW0 = sin(w0)
+        val cosW0 = cos(w0); val sinW0 = sin(w0)
         val alpha = sinW0 / (2.0 * 0.7071)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
         val nb0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
@@ -209,15 +221,10 @@ private class StereoBiquad {
             return
         }
         val w0 = 2.0 * PI * freq / sampleRate
-        val cosW0 = cos(w0)
-        val sinW0 = sin(w0)
+        val cosW0 = cos(w0); val sinW0 = sin(w0)
         val alpha = sinW0 / (2.0 * q)
-        val nb0 = (1.0 + cosW0) * 0.5
-        val nb1 = -(1.0 + cosW0)
-        val nb2 = (1.0 + cosW0) * 0.5
-        val na0 = 1.0 + alpha
-        val na1 = -2.0 * cosW0
-        val na2 = 1.0 - alpha
+        val nb0 = (1.0 + cosW0) * 0.5; val nb1 = -(1.0 + cosW0); val nb2 = (1.0 + cosW0) * 0.5
+        val na0 = 1.0 + alpha; val na1 = -2.0 * cosW0; val na2 = 1.0 - alpha
         if (abs(na0) < 1e-9) return
         b0 = nb0 / na0; b1 = nb1 / na0; b2 = nb2 / na0
         a1 = na1 / na0; a2 = na2 / na0
@@ -237,9 +244,7 @@ private class StereoBiquad {
         return if (y.isFinite()) y else { reset(); x }
     }
 
-    fun reset() {
-        z1L = 0.0; z2L = 0.0; z1R = 0.0; z2R = 0.0
-    }
+    fun reset() { z1L = 0.0; z2L = 0.0; z1R = 0.0; z2R = 0.0 }
 }
 
 private class CombReverb(size: Int) {
@@ -256,21 +261,9 @@ private class CombReverb(size: Int) {
         return output
     }
 
-    fun reset() {
-        buf.fill(0.0)
-        idx = 0
-        filterStore = 0.0
-    }
+    fun reset() { buf.fill(0.0); idx = 0; filterStore = 0.0 }
 }
 
-/**
- * VYRO TITAN Zero-Distortion PCM 16-bit Audio Engine:
- * - 28Hz sub-sonic cleanup
- * - 5-Band Biquad EQ + Sub-Bass + Luxury Warmth/Air + Vocal Presence
- * - 3D Stereo Width Stage
- * - True Binaural 8D Engine (HRTF Head-Shadow + ITD Delay + 6-Comb Clean Hall Reverb)
- * - Dynamic Peak Limiter + Soft Clip
- */
 class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAudioProcessor() {
     @Volatile var local8DOverride: Boolean = false
 
@@ -314,12 +307,8 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
     private var is8DActive = false
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        if (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
+        if (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2) return AudioProcessor.AudioFormat.NOT_SET
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000).toDouble()
         channelCount = inputAudioFormat.channelCount
         attackCoeff = exp(-1.0 / (sampleRate * 0.0007))
@@ -358,14 +347,7 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
         stereoWidth = 1.0 + (effectiveVirt / 100.0) * 0.72
 
         val maxEqBoost = if (VyroDspController.eqEnabled) {
-            maxOf(
-                VyroDspController.band0,
-                VyroDspController.band1,
-                VyroDspController.band2,
-                VyroDspController.band3,
-                VyroDspController.band4,
-                0f
-            ) * 7.5
+            maxOf(VyroDspController.band0, VyroDspController.band1, VyroDspController.band2, VyroDspController.band3, VyroDspController.band4, 0f) * 7.5
         } else 0.0
 
         val totalPositiveStack = maxEqBoost + bassDb * 0.75 + luxRatio * 3.2 + vocalDb * 0.45
@@ -411,8 +393,7 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
                 if (stereoWidth > 1.01) {
                     val mid = 0.5 * (l + r)
                     val side = 0.5 * (l - r) * stereoWidth
-                    l = mid + side
-                    r = mid - side
+                    l = mid + side; r = mid - side
                 }
 
                 if (is8DActive) {
@@ -459,11 +440,8 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
                 l *= preampLinear
                 r *= preampLinear
                 val peak = maxOf(abs(l), abs(r))
-                limiterEnv = if (peak > limiterEnv) {
-                    attackCoeff * limiterEnv + (1.0 - attackCoeff) * peak
-                } else {
-                    releaseCoeff * limiterEnv + (1.0 - releaseCoeff) * peak
-                }
+                limiterEnv = if (peak > limiterEnv) attackCoeff * limiterEnv + (1.0 - attackCoeff) * peak
+                else releaseCoeff * limiterEnv + (1.0 - releaseCoeff) * peak
                 val dynGain = if (limiterEnv > ceiling) ceiling / limiterEnv else 1.0
                 val outL = (safetySoftClip(l * dynGain) * 32767.0).toInt().coerceIn(-32768, 32767)
                 val outR = (safetySoftClip(r * dynGain) * 32767.0).toInt().coerceIn(-32768, 32767)
@@ -480,11 +458,8 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
                 m = vocalPresence.processLeft(luxuryAir.processLeft(luxuryWarmth.processLeft(subBassShelf.processLeft(m))))
                 m *= preampLinear
                 val peak = abs(m)
-                limiterEnv = if (peak > limiterEnv) {
-                    attackCoeff * limiterEnv + (1.0 - attackCoeff) * peak
-                } else {
-                    releaseCoeff * limiterEnv + (1.0 - releaseCoeff) * peak
-                }
+                limiterEnv = if (peak > limiterEnv) attackCoeff * limiterEnv + (1.0 - attackCoeff) * peak
+                else releaseCoeff * limiterEnv + (1.0 - releaseCoeff) * peak
                 val dynGain = if (limiterEnv > ceiling) ceiling / limiterEnv else 1.0
                 val outM = (safetySoftClip(m * dynGain) * 32767.0).toInt().coerceIn(-32768, 32767)
                 out.putShort(outM.toShort())

@@ -12,7 +12,7 @@ val drawableDir = File(resDir, "drawable").apply { mkdirs() }
 val xmlDir = File(resDir, "xml").apply { mkdirs() }
 val layoutDir = File(resDir, "layout").apply { mkdirs() }
 
-// 1. VYRO 6.0 Adaptive Icon (matches app_icon_1024.png)
+// 1. VYRO 6.0 Adaptive Launcher Icon
 File(drawableDir, "ic_vyro_bg.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -84,7 +84,7 @@ File(drawableV26Dir, "ic_vyro_launcher.xml").writeText(
     """.trimIndent()
 )
 
-// 2. FileProvider paths for direct in-app APK updates
+// 2. FileProvider paths for in-app APK updater
 File(xmlDir, "file_paths.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -96,7 +96,7 @@ File(xmlDir, "file_paths.xml").writeText(
     """.trimIndent()
 )
 
-// 3. Widget layout supporting 14 customizable styles (wide & square)
+// 3. 14 Glassify Widget Layout (Wide + Square)
 File(layoutDir, "vyro_widget.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -142,7 +142,7 @@ File(layoutDir, "vyro_widget.xml").writeText(
                     android:id="@+id/widget_title_wide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="VYRO 6.0"
+                    android:text="VYRO 6.0 TITAN"
                     android:textColor="#FFF7F6FC"
                     android:textStyle="bold"
                     android:textSize="14sp"
@@ -207,7 +207,7 @@ File(layoutDir, "vyro_widget.xml").writeText(
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="VYRO 6.0"
+                android:text="VYRO 6.0 TITAN"
                 android:textColor="#FFF7F6FC"
                 android:textStyle="bold"
                 android:textSize="13sp"
@@ -284,7 +284,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.0")
+    archivesName.set("VYRO_MUSIC_6.0.2_TITAN")
 }
 
 android {
@@ -295,8 +295,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "6.0.1"
+        versionCode = 21
+        versionName = "6.0.2-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")

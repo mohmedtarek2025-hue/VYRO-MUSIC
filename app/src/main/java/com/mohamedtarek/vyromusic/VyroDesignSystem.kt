@@ -50,7 +50,6 @@ object VyroColors {
     val Surface = Color(0xFF141521)
     val SurfaceElevated = Color(0xFF1B1C2B)
     val SurfaceTonal = Color(0xB8141521)
-    val SurfaceSoft = Color(0x20FFFFFF)
     val Divider = Color(0x1EFFFFFF)
     val Primary = Color(0xFF8A5CF6)
     val PrimaryDeep = Color(0xFF6B3EE8)
@@ -111,7 +110,6 @@ object VyroArtworkCache {
 
         val loaded = withContext(Dispatchers.IO) {
             var result: Bitmap? = null
-            // 1. Read unique embedded picture directly from the audio file
             val mmr = MediaMetadataRetriever()
             try {
                 if (!track.filePath.isNullOrBlank() && File(track.filePath).exists()) {
@@ -128,7 +126,6 @@ object VyroArtworkCache {
                 runCatching { mmr.release() }
             }
 
-            // 2. Fallback to Android per-song content thumbnail (Android 10+)
             if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching {
                     result = context.contentResolver.loadThumbnail(
@@ -202,11 +199,7 @@ fun TrackArtworkImage(
         Box(
             modifier = modifier
                 .clip(shape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF2B214A), Color(0xFF141521))
-                    )
-                ),
+                .background(Brush.linearGradient(listOf(Color(0xFF2B214A), Color(0xFF141521)))),
             contentAlignment = Alignment.Center
         ) {
             if (bmp != null) {
@@ -228,9 +221,6 @@ fun TrackArtworkImage(
     }
 }
 
-/**
- * Real High-Res Bundled Wallpaper Backdrop (5 real WebP wallpapers + Dynamic Glow + Pure OLED).
- */
 @Composable
 fun VyroWallpaperBackdrop(
     wallpaper: VyroWallpaper,
@@ -250,17 +240,12 @@ fun VyroWallpaperBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            // Soft bottom readability scrim so text always stays ultra-legible
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x38090A0F),
-                                Color(0x52090A0F),
-                                Color(0xD6090A0F)
-                            )
+                            colors = listOf(Color(0x38090A0F), Color(0x52090A0F), Color(0xD6090A0F))
                         )
                     )
             )
@@ -282,9 +267,6 @@ fun VyroWallpaperBackdrop(
     }
 }
 
-/**
- * Soft tonal container with ZERO harsh neon borders (follows design_spec.json).
- */
 @Composable
 fun VyroTonalCard(
     modifier: Modifier = Modifier,
@@ -301,9 +283,6 @@ fun VyroTonalCard(
     Column(modifier = base, content = content)
 }
 
-/**
- * Reusable (i) Info Button — tapping it explains ANY feature in crystal-clear Arabic.
- */
 @Composable
 fun VyroInfoButton(
     onClick: () -> Unit,
@@ -376,9 +355,6 @@ fun VyroInfoDialog(
     )
 }
 
-/**
- * Floating Capsule Bottom Navigation Bar matching 1_home.png & 3_video.png (icon + crisp label below).
- */
 @Composable
 fun VyroFloatingNavBar(
     selectedTab: VyroTab,
@@ -441,9 +417,6 @@ fun VyroFloatingNavBar(
     }
 }
 
-/**
- * Clean Scrollable "Welcome to VYRO 6.0" Dialog — button pinned safely at bottom, zero cringe copy.
- */
 @Composable
 fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
     Dialog(
@@ -453,7 +426,7 @@ fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 32.dp)
+                .padding(horizontal = 20.dp, vertical = 30.dp)
                 .clip(RoundedCornerShape(28.dp))
                 .background(VyroColors.Surface)
                 .padding(22.dp)
@@ -467,53 +440,37 @@ fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_vyro_brand),
-                        contentDescription = "VYRO 6.0",
+                        contentDescription = "VYRO 6.0 TITAN",
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(62.dp)
                             .clip(RoundedCornerShape(18.dp))
                     )
-
                     Text(
-                        text = "مرحباً بك في VYRO 6.0",
+                        text = "مرحباً بك في VYRO 6.0 TITAN",
                         color = VyroColors.TextPrimary,
-                        fontSize = 22.sp,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "تطوير محمد طارق • تحديث شامل للموسيقى والفيديو والسحابة",
+                        text = "تطوير محمد طارق • كل محركات TITAN مع جيل 6.0 الجديد",
                         color = VyroColors.TextSecondary,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
 
-                    WelcomeRow(
-                        Icons.Rounded.SurroundSound,
-                        "محرك TITAN الصوتي + 8D حقيقي",
-                        "صوت محيطي يدور حولك بدون أي تشويش، مع معادل 5 قنوات و12 وضعاً جاهزاً."
-                    )
-                    WelcomeRow(
-                        Icons.Rounded.CloudDone,
-                        "سحابة Google Drive الخاصة بك",
-                        "ارفع أغانيك وشغّلها أونلاين واحفظ قوائمك ومفضلاتك تلقائياً."
-                    )
-                    WelcomeRow(
-                        Icons.Rounded.SmartDisplay,
-                        "مشغل فيديو شامل (HW / SW)",
-                        "تشغيل كل الصيغ، تبديل سريع بين العتادي والبرمجي، وتشغيل الصوت في الخلفية."
-                    )
-                    WelcomeRow(
-                        Icons.Rounded.Wallpaper,
-                        "5 خلفيات حقيقية وواجهة نظيفة",
-                        "تبديل فوري بين 5 خلفيات عالية الدقة، مع زر (i) لشرح كل ميزة ببساطة."
-                    )
+                    WelcomeRow(Icons.Rounded.SurroundSound, "محرك TITAN الصوتي + 8D حقيقي", "صوت محيطي يدور حولك بدون غروشة مع معادل 5 قنوات و12 وضعاً.")
+                    WelcomeRow(Icons.Rounded.BluetoothAudio, "مركز البلوتوث الذكي + هولوجرام 3D", "بطارية الإيربودز، مجسّم تفاعلي ثلاثي الأبعاد، ووضع السيارة.")
+                    WelcomeRow(Icons.Rounded.ContentCut, "مقص نغمات الرنين + كلمات كاريوكي", "قص أي مقطع وتعيينه نغمة رنين مباشرة، وكلمات متزامنة مجاناً.")
+                    WelcomeRow(Icons.Rounded.CloudDone, "سحابة Google Drive + مشغل الفيديو", "ارفع وشغّل أغانيك أونلاين، وشغّل كل صيغ الفيديو بـ HW/SW و8D.")
+                    WelcomeRow(Icons.Rounded.Wallpaper, "5 خلفيات حقيقية وزر شرح (i)", "واجهات هادئة بدون إطارات حادة وشرح مبسّط لكل ميزة.")
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Button(
                     onClick = onDismiss,
@@ -523,12 +480,7 @@ fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                 ) {
-                    Text(
-                        text = "ابدأ الاستماع الآن",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("ابدأ الاستماع الآن", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -542,16 +494,11 @@ private fun WelcomeRow(icon: ImageVector, title: String, desc: String) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(VyroColors.SurfaceElevated)
-            .padding(12.dp),
+            .padding(11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = VyroColors.PrimarySoft,
-            modifier = Modifier.size(22.dp)
-        )
+        Icon(icon, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(22.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = VyroColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(desc, color = VyroColors.TextSecondary, fontSize = 11.sp, lineHeight = 16.sp)
@@ -564,19 +511,19 @@ fun formatDuration(ms: Long): String {
     val hrs = totalSec / 3600
     val mins = (totalSec % 3600) / 60
     val secs = totalSec % 60
-    return if (hrs > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
-    } else {
-        String.format(Locale.US, "%d:%02d", mins, secs)
-    }
+    return if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+    else String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+fun formatHoursMinutes(seconds: Long): String {
+    val hrs = seconds / 3600L
+    val mins = (seconds % 3600L) / 60L
+    return if (hrs > 0L) "$hrs س $mins د" else "$mins دقيقة"
 }
 
 fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"
     val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1024.0) {
-        String.format(Locale.US, "%.2f GB", mb / 1024.0)
-    } else {
-        String.format(Locale.US, "%.1f MB", mb)
-    }
+    return if (mb >= 1024.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    else String.format(Locale.US, "%.1f MB", mb)
 }
