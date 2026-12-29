@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,9 +19,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +61,7 @@ data class VyroCloudState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val cloudTracks: List<CloudTrackItem> = emptyList(),
+    val storageQuota: DriveStorageQuota? = null,
     val recoverableAuthIntent: Intent? = null
 )
 
@@ -65,20 +71,14 @@ object VyroCloudManager {
     private const val BACKUP_FILENAME = "vyro_backup_v6.json"
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).build()
 
     private val _state = MutableStateFlow(VyroCloudState())
     val state: StateFlow<VyroCloudState> = _state.asStateFlow()
 
     fun getSignInClient(context: Context): GoogleSignInClient {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestProfile()
-            .requestScopes(Scope(DRIVE_SCOPE))
-            .build()
+            .requestEmail().requestProfile().requestScopes(Scope(DRIVE_SCOPE)).build()
         return GoogleSignIn.getClient(context, gso)
     }
 
@@ -86,7 +86,7 @@ object VyroCloudManager {
         val acc = GoogleSignIn.getLastSignedInAccount(context)
         if (acc != null) {
             _state.value = _state.value.copy(
-                user = CloudUser(acc.displayName ?: "مستخدم VYRO", acc.email ?: "", acc.photoUrl?.toString()),
+                user = CloudUser(acc.displayName ?: "VYRO User", acc.email ?: "", acc.photoUrl?.toString()),
                 errorMessage = null
             )
         }
@@ -94,13 +94,11 @@ object VyroCloudManager {
 
     fun handleSignInResult(context: Context, data: Intent?, onSuccess: () -> Unit) {
         try {
-            val task = GoogleSignIn.getSignedInAccountFromIntent(data)
-            val acc: GoogleSignInAccount = task.getResult(ApiException::class.java)
+            val acc: GoogleSignInAccount = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException::class.java)
             _state.value = _state.value.copy(
-                user = CloudUser(acc.displayName ?: "مستخدم VYRO", acc.email ?: "", acc.photoUrl?.toString()),
-                statusMessage = "تم تسجيل الدخول بنجاح — جاري تحديث سحابة VYRO...",
-                errorMessage = null,
-                recoverableAuthIntent = null
+                user = CloudUser(acc.displayName ?: "VYRO User", acc.email ?: "", acc.photoUrl?.toString()),
+                statusMessage = "تم تسجيل الدخول بنجاح — جاري مزامنة سحابة VYRO...",
+                errorMessage = null, recoverableAuthIntent = null
             )
             onSuccess()
         } catch (e: ApiException) {
@@ -137,21 +135,28 @@ object VyroCloudManager {
         }
     }
 
+    private fun fetchRealStorageQuota(token: String): DriveStorageQuota? = runCatching {
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/about?fields=storageQuota")
+            .header("Authorization", "Bearer $token").get().build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val sq = JSONObject(resp.body?.string() ?: "{}").optJSONObject("storageQuota") ?: return null
+            val used = sq.optString("usage", "0").toLongOrNull() ?: 0L
+            val limit = sq.optString("limit", "16106127360").toLongOrNull() ?: 16106127360L
+            DriveStorageQuota(used, limit)
+        }
+    }.getOrNull()
+
     private fun ensureVyroFolder(token: String): String {
         val query = URLEncoder.encode("name='$FOLDER_NAME' and mimeType='application/vnd.google-apps.folder' and trashed=false", "UTF-8")
-        val searchReq = Request.Builder()
-            .url("https://www.googleapis.com/drive/v3/files?q=$query&fields=files(id,name)")
-            .header("Authorization", "Bearer $token").get().build()
+        val searchReq = Request.Builder().url("https://www.googleapis.com/drive/v3/files?q=$query&fields=files(id,name)").header("Authorization", "Bearer $token").get().build()
         client.newCall(searchReq).execute().use { resp ->
             val files = JSONObject(resp.body?.string() ?: "{}").optJSONArray("files")
             if (resp.isSuccessful && files != null && files.length() > 0) return files.getJSONObject(0).getString("id")
         }
-        val createMeta = JSONObject().apply {
-            put("name", FOLDER_NAME); put("mimeType", "application/vnd.google-apps.folder")
-        }.toString()
-        val createReq = Request.Builder()
-            .url("https://www.googleapis.com/drive/v3/files?fields=id")
-            .header("Authorization", "Bearer $token")
+        val createMeta = JSONObject().apply { put("name", FOLDER_NAME); put("mimeType", "application/vnd.google-apps.folder") }.toString()
+        val createReq = Request.Builder().url("https://www.googleapis.com/drive/v3/files?fields=id").header("Authorization", "Bearer $token")
             .post(createMeta.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         client.newCall(createReq).execute().use { resp ->
             val body = resp.body?.string() ?: "{}"
@@ -165,6 +170,7 @@ object VyroCloudManager {
         val token = getAccessToken(context) ?: run { _state.value = _state.value.copy(isBusy = false); return }
         withContext(Dispatchers.IO) {
             runCatching {
+                val quota = fetchRealStorageQuota(token)
                 val folderId = ensureVyroFolder(token)
                 val q = URLEncoder.encode("'$folderId' in parents and trashed=false", "UTF-8")
                 val url = "https://www.googleapis.com/drive/v3/files?q=$q&orderBy=modifiedTime%20desc&fields=files(id,name,size,mimeType,modifiedTime)"
@@ -181,7 +187,10 @@ object VyroCloudManager {
                             items.add(CloudTrackItem(obj.getString("id"), name, obj.optString("size", "0").toLongOrNull() ?: 0L, obj.optString("mimeType", "audio/mpeg"), obj.optString("modifiedTime", "").take(10)))
                         }
                     }
-                    _state.value = _state.value.copy(isBusy = false, cloudTracks = items, statusMessage = "تم تحديث السحابة (${items.size} ملف)")
+                    _state.value = _state.value.copy(
+                        isBusy = false, cloudTracks = items, storageQuota = quota ?: _state.value.storageQuota,
+                        statusMessage = "تم تحديث السحابة (${items.size} ملف)"
+                    )
                 }
             }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = e.localizedMessage) }
         }
@@ -197,30 +206,23 @@ object VyroCloudManager {
                 val mimeType = context.contentResolver.getType(uri) ?: "audio/mpeg"
                 val ext = when {
                     mimeType.contains("flac") -> "flac"; mimeType.contains("wav") -> "wav"
-                    mimeType.contains("ogg") -> "ogg"; mimeType.contains("mp4") || mimeType.contains("m4a") -> "m4a"
-                    else -> "mp3"
+                    mimeType.contains("ogg") -> "ogg"; mimeType.contains("mp4") || mimeType.contains("m4a") -> "m4a"; else -> "mp3"
                 }
                 val safeName = track.title.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".$ext"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("تعذر قراءة الملف من الهاتف.")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("تعذر قراءة الملف من الهاتف.")
                 val boundary = "vyro_boundary_${System.currentTimeMillis()}"
                 val metaJson = JSONObject().apply { put("name", safeName); put("parents", JSONArray().put(folderId)) }.toString()
                 val out = ByteArrayOutputStream().apply {
                     write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metaJson\r\n".toByteArray())
                     write("--$boundary\r\nContent-Type: $mimeType\r\n\r\n".toByteArray())
-                    write(bytes)
-                    write("\r\n--$boundary--".toByteArray())
+                    write(bytes); write("\r\n--$boundary--".toByteArray())
                 }
-                val req = Request.Builder()
-                    .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")
+                val req = Request.Builder().url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")
                     .header("Authorization", "Bearer $token")
                     .post(out.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType())).build()
                 client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) throw IllegalStateException("فشل الرفع (${resp.code})") }
                 _state.value = _state.value.copy(statusMessage = "تم رفع «${track.title}» إلى سحابة VYRO!")
-            }.onFailure { e ->
-                _state.value = _state.value.copy(isBusy = false, errorMessage = "فشل الرفع: ${e.localizedMessage}")
-                return@withContext
-            }
+            }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = "فشل الرفع: ${e.localizedMessage}"); return@withContext }
             refreshCloudFiles(context)
         }
     }
@@ -257,16 +259,13 @@ object VyroCloudManager {
             runCatching {
                 val req = Request.Builder().url("https://www.googleapis.com/drive/v3/files/${item.id}").header("Authorization", "Bearer $token").delete().build()
                 client.newCall(req).execute().use { resp -> if (!resp.isSuccessful && resp.code != 204) throw IllegalStateException("فشل الحذف (${resp.code})") }
-            }.onFailure { e ->
-                _state.value = _state.value.copy(isBusy = false, errorMessage = e.localizedMessage)
-                return@withContext
-            }
+            }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = e.localizedMessage); return@withContext }
             refreshCloudFiles(context)
         }
     }
 
     suspend fun backupSettingsToCloud(context: Context) {
-        _state.value = _state.value.copy(isBusy = true, statusMessage = "جاري حفظ نسخة احتياطية...", errorMessage = null)
+        _state.value = _state.value.copy(isBusy = true, statusMessage = "جاري المزامنة وحفظ النسخة الاحتياطية...", errorMessage = null)
         val token = getAccessToken(context) ?: run { _state.value = _state.value.copy(isBusy = false); return }
         withContext(Dispatchers.IO) {
             runCatching {
@@ -289,16 +288,16 @@ object VyroCloudManager {
                     val out = ByteArrayOutputStream().apply {
                         write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n".toByteArray())
                         write("--$boundary\r\nContent-Type: application/json\r\n\r\n".toByteArray())
-                        write(backupData)
-                        write("\r\n--$boundary--".toByteArray())
+                        write(backupData); write("\r\n--$boundary--".toByteArray())
                     }
                     val postReq = Request.Builder().url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart")
                         .header("Authorization", "Bearer $token").post(out.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType())).build()
                     client.newCall(postReq).execute().use { resp -> if (!resp.isSuccessful) throw IllegalStateException("فشل إنشاء النسخة (${resp.code})") }
                 }
-                _state.value = _state.value.copy(isBusy = false, statusMessage = "تم حفظ النسخة الاحتياطية على Google Drive بنجاح!")
+                _state.value = _state.value.copy(isBusy = false, statusMessage = "تمت المزامنة وحفظ النسخة الاحتياطية على Google Drive ✓")
             }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = e.localizedMessage) }
         }
+        refreshCloudFiles(context)
     }
 
     suspend fun restoreSettingsFromCloud(context: Context, onRestored: () -> Unit) {
@@ -321,15 +320,19 @@ object VyroCloudManager {
                     VyroPrefs.importBackupJson(context, json)
                 }
                 withContext(Dispatchers.Main) { onRestored() }
-                _state.value = _state.value.copy(isBusy = false, statusMessage = "تمت استعادة قوائمك وإعداداتك بنجاح!")
+                _state.value = _state.value.copy(isBusy = false, statusMessage = "تمت استعادة قوائمك وإعداداتك بنجاح ✓")
             }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = e.localizedMessage) }
         }
     }
 }
 
+/**
+ * Exact Screen 4 of VYRO 6.0 Showcase Board: Cloud Sync (Google Drive)
+ */
 @Composable
 fun VyroCloudScreen(
     context: Context,
+    isAr: Boolean,
     localTracks: List<AudioTrack>,
     onSignInClick: () -> Unit,
     onDataRestored: () -> Unit,
@@ -347,126 +350,166 @@ fun VyroCloudScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 185.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 195.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Top Glowing Cloud Icon + Title + (i) Info
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier.size(80.dp).clip(CircleShape).background(
+                        Brush.radialGradient(listOf(VyroColors.Primary.copy(alpha = 0.28f), VyroColors.Secondary.copy(alpha = 0.12f), Color.Transparent))
+                    ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(54.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column {
-                        Text("السحابة", color = VyroColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                        Text("مجلد VYRO Cloud على Google Drive", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    }
+                    Text(if (isAr) "المزامنة السحابية" else "Cloud Sync", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     VyroInfoButton(onClick = {
                         onShowInfo(
-                            "سحابة Google Drive",
-                            "الميزة دي بتخليك ترفع أغانيك على مساحة جوجل درايف المجانية الخاصة بيك (15 جيجا) وتشغّلها من أي موبايل أو توفّر مساحة على تليفونك. التطبيق مش بيوصل لأي ملفات تانية عندك — بس المجلد اللي بينشئه بنفسه باسم VYRO Cloud."
+                            if (isAr) "سحابة Google Drive" else "Google Drive Cloud",
+                            if (isAr) "ارفع أغانيك على مساحة جوجل درايف المجانية الخاصة بيك (15 جيجا) وشغّلها أونلاين من أي جهاز، مع نسخ احتياطي لقوائمك وإعداداتك. التطبيق لا يصل إلا لمجلد VYRO Cloud فقط."
+                            else "Upload and stream songs using your own private Google Drive folder (VYRO Cloud) with automatic backup for playlists and preferences."
                         )
                     })
                 }
-                if (cloudState.user != null) {
-                    IconButton(onClick = { scope.launch { VyroCloudManager.refreshCloudFiles(context) } }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = VyroColors.PrimarySoft)
-                    }
-                }
+                Text(
+                    text = if (isAr) "احفظ مكتبتك على Google Drive وشغّلها من جميع أجهزتك" else "Back up your library across all your devices",
+                    color = VyroColors.TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center
+                )
             }
         }
 
+        // Crisp White "Sign in with Google" Pill Button OR Signed-In Account Card
         if (cloudState.user == null) {
             item {
-                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
-                    Column(
-                        modifier = Modifier.padding(22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                Button(
+                    onClick = onSignInClick,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(27.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                ) {
+                    Box(
+                        modifier = Modifier.size(24.dp).clip(CircleShape).background(Color(0xFF4285F4)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier.size(64.dp).clip(CircleShape).background(VyroColors.Cyan.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Cloud, contentDescription = null, tint = VyroColors.Cyan, modifier = Modifier.size(34.dp))
-                        }
-                        Text("اربط حساب Google Drive", color = VyroColors.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "ارفع أغانيك وشغّلها أونلاين بدون ما تستهلك مساحة الهاتف، واحفظ قوائمك وإعداداتك بنسخة احتياطية آمنة.",
-                            color = VyroColors.TextSecondary, fontSize = 13.sp, lineHeight = 20.sp
-                        )
-                        Button(
-                            onClick = onSignInClick,
-                            modifier = Modifier.fillMaxWidth().height(54.dp),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                        ) {
-                            Icon(Icons.Rounded.Login, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("تسجيل الدخول بحساب جوجل", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
+                        Text("G", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
                     }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (isAr) "تسجيل الدخول بحساب Google" else "Sign in with Google",
+                        color = Color(0xFF111318), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1
+                    )
                 }
             }
         } else {
             val user = cloudState.user!!
             item {
-                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (user.photoUrl != null) {
-                                AsyncImage(model = user.photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(46.dp).clip(CircleShape))
-                            } else {
-                                Box(modifier = Modifier.size(46.dp).clip(CircleShape).background(VyroColors.Primary.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = VyroColors.PrimarySoft)
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(user.displayName, color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(user.email, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { VyroCloudManager.signOut(context) }) {
-                                Icon(Icons.Rounded.Logout, contentDescription = "خروج", tint = VyroColors.Rose)
+                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (user.photoUrl != null) {
+                            AsyncImage(model = user.photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp).clip(CircleShape))
+                        } else {
+                            Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(VyroColors.Primary.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Person, contentDescription = null, tint = VyroColors.PrimarySoft)
                             }
                         }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { showUploadPicker = true },
-                                modifier = Modifier.weight(1f).height(46.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                            ) {
-                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("رفع أغنية", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                            Button(
-                                onClick = { scope.launch { VyroCloudManager.backupSettingsToCloud(context) } },
-                                modifier = Modifier.weight(1f).height(46.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.SurfaceElevated)
-                            ) {
-                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp), tint = VyroColors.Cyan)
-                                Spacer(Modifier.width(6.dp))
-                                Text("نسخ احتياطي", fontSize = 13.sp, color = VyroColors.TextPrimary, maxLines = 1)
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(user.displayName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(user.email, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        IconButton(onClick = { VyroCloudManager.signOut(context) }) {
+                            Icon(Icons.Rounded.Logout, contentDescription = if (isAr) "خروج" else "Sign out", tint = VyroColors.Rose)
+                        }
+                    }
+                }
+            }
+        }
 
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { scope.launch { VyroCloudManager.restoreSettingsFromCloud(context, onDataRestored) } },
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.SurfaceElevated)
-                            ) {
-                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp), tint = VyroColors.Emerald)
-                                Spacer(Modifier.width(6.dp))
-                                Text("استعادة القوائم والإعدادات", fontSize = 12.sp, color = VyroColors.TextPrimary, maxLines = 1)
-                            }
-                            VyroInfoButton(onClick = {
-                                onShowInfo("النسخ الاحتياطي والاستعادة", "«نسخ احتياطي» يحفظ قوائم التشغيل والمفضلة والمخفية والخلفيات على حسابك في Google Drive. لو غيّرت الموبايل، اضغط «استعادة» وكل حاجة ترجعلك في ثانية.")
-                            })
+        // Exact 3-Point Violet Checkmark Checklist from Showcase Board Screen 4
+        item {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CloudCheckRow(if (isAr) "مزامنة الموسيقى والملفات الصوتية" else "Sync Your Music & Audio")
+                CloudCheckRow(if (isAr) "الوصول من أي جهاز أندرويد" else "Access from Any Device")
+                CloudCheckRow(if (isAr) "نسخ احتياطي تلقائي للقوائم والإعدادات" else "Automatic Backup")
+            }
+        }
+
+        // Exact Circular Storage Ring Indicator from Screen 4 (Real Google Drive Quota!)
+        item {
+            val quota = cloudState.storageQuota
+            val ringProgress = quota?.ratio ?: 0f
+            val pctText = if (quota != null) "${quota.percent}%" else if (cloudState.user != null) "..." else "Drive"
+            val subText = if (quota != null) {
+                "${formatFileSize(quota.usedBytes)} / ${formatFileSize(quota.limitBytes)}"
+            } else {
+                if (isAr) "15 GB مجاناً على Google Drive" else "15 GB Free on Google Drive"
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.size(126.dp), contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                        drawArc(color = VyroColors.Surface2, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round))
+                        val sweep = if (quota != null) (ringProgress * 360f).coerceAtLeast(8f) else 90f
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(VyroColors.Primary, VyroColors.Secondary, VyroColors.Primary)),
+                            startAngle = -90f, sweepAngle = sweep, useCenter = false,
+                            style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Text(pctText, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(if (isAr) "المساحة المستخدمة" else "Used Space", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                Text(subText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Exact Full-Width Violet "Sync Now" Pill Button + Upload / Restore Row
+        item {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        if (cloudState.user == null) onSignInClick()
+                        else scope.launch { VyroCloudManager.backupSettingsToCloud(context) }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
+                ) {
+                    Text(if (isAr) "مزامنة الآن" else "Sync Now", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+
+                if (cloudState.user != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { showUploadPicker = true },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isAr) "رفع أغنية" else "Upload Song", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = { scope.launch { VyroCloudManager.restoreSettingsFromCloud(context, onDataRestored) } },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = VyroColors.Emerald, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isAr) "استعادة" else "Restore", color = Color.White, fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }
@@ -476,38 +519,48 @@ fun VyroCloudScreen(
         if (cloudState.isBusy) {
             item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)), color = VyroColors.Primary) }
         }
-        cloudState.statusMessage?.let { item { Text(it, color = VyroColors.Emerald, fontSize = 12.sp) } }
-        cloudState.errorMessage?.let { item { Text(it, color = VyroColors.Rose, fontSize = 12.sp) } }
+        cloudState.statusMessage?.let { item { Text(it, color = VyroColors.Emerald, fontSize = 12.sp, textAlign = TextAlign.Center) } }
+        cloudState.errorMessage?.let { item { Text(it, color = VyroColors.Rose, fontSize = 12.sp, textAlign = TextAlign.Center) } }
 
+        // Cloud Tracks List
         if (cloudState.user != null) {
-            item { Text("ملفاتك في السحابة (${cloudState.cloudTracks.size})", color = VyroColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (isAr) "أغانيك في السحابة (${cloudState.cloudTracks.size})" else "Cloud Library (${cloudState.cloudTracks.size})",
+                        color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = { scope.launch { VyroCloudManager.refreshCloudFiles(context) } }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = VyroColors.PrimarySoft)
+                    }
+                }
+            }
             if (cloudState.cloudTracks.isEmpty() && !cloudState.isBusy) {
                 item {
                     VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("المجلد السحابي فارغ حالياً. اضغط «رفع أغنية» لرفع أول أغنية وتشغيلها أونلاين.", color = VyroColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(18.dp))
+                        Text(
+                            if (isAr) "المجلد السحابي فارغ حالياً. اضغط «رفع أغنية» لرفع أول ملف صوتي وتشغيله من أي مكان." else "Your cloud folder is empty. Tap Upload Song to add tracks.",
+                            color = VyroColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(18.dp)
+                        )
                     }
                 }
             } else {
                 items(cloudState.cloudTracks, key = { it.id }) { item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .clickable { scope.launch { VyroCloudManager.streamCloudTrack(context, item) } }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(modifier = Modifier.size(50.dp).clip(RoundedCornerShape(14.dp)).background(VyroColors.Cyan.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VyroColors.Cyan)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name.substringBeforeLast('.'), color = VyroColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${formatFileSize(item.sizeBytes)} • ${item.modifiedTime}", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                        }
-                        IconButton(onClick = { scope.launch { VyroCloudManager.downloadCloudTrack(context, item) } }) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = "تنزيل", tint = VyroColors.Emerald)
-                        }
-                        IconButton(onClick = { scope.launch { VyroCloudManager.deleteCloudTrack(context, item) } }) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = VyroColors.Rose)
+                    VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, onClick = { scope.launch { VyroCloudManager.streamCloudTrack(context, item) } }) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(VyroColors.Secondary.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VyroColors.Secondary)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.name.substringBeforeLast('.'), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${formatFileSize(item.sizeBytes)} • ${item.modifiedTime}", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                            }
+                            IconButton(onClick = { scope.launch { VyroCloudManager.downloadCloudTrack(context, item) } }) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = "Download", tint = VyroColors.Emerald)
+                            }
+                            IconButton(onClick = { scope.launch { VyroCloudManager.deleteCloudTrack(context, item) } }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = VyroColors.Rose)
+                            }
                         }
                     }
                 }
@@ -520,27 +573,36 @@ fun VyroCloudScreen(
             onDismissRequest = { showUploadPicker = false },
             containerColor = VyroColors.Surface,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("اختر أغنية لرفعها للسحابة", color = VyroColors.TextPrimary, fontSize = 17.sp) },
+            title = { Text(if (isAr) "اختر أغنية للرفع للسحابة" else "Select Song to Upload", color = Color.White, fontSize = 17.sp) },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(localTracks.take(100), key = { it.id }) { track ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VyroColors.SurfaceElevated)
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VyroColors.Surface2)
                                 .clickable { showUploadPicker = false; scope.launch { VyroCloudManager.uploadAudioTrack(context, track) } }
                                 .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             TrackArtworkImage(track = track, modifier = Modifier.size(40.dp), cornerRadius = 10.dp, iconSize = 18.dp)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(track.title, color = VyroColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${track.artist} • ${formatFileSize(track.sizeBytes)}", color = VyroColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showUploadPicker = false }) { Text("إغلاق", color = VyroColors.PrimarySoft) } }
+            confirmButton = { TextButton(onClick = { showUploadPicker = false }) { Text(if (isAr) "إغلاق" else "Close", color = VyroColors.PrimarySoft) } }
         )
+    }
+}
+
+@Composable
+private fun CloudCheckRow(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(VyroColors.Primary), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+        }
+        Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }

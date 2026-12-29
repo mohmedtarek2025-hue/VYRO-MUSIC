@@ -10,8 +10,10 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,49 +47,47 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+/**
+ * Exact Color Tokens from VYRO 6.0 Showcase Board:
+ * Primary #8A5CF6 | Secondary #00D4FF | Background #090A0F | Surface #13151C
+ * Surface-2 #1E2128 | Text Primary #FFFFFF | Text Secondary #A0A3AD | Accent #F5A623
+ */
 object VyroColors {
-    val Oled = Color(0xFF090A0F)
-    val Surface = Color(0xFF141521)
-    val SurfaceElevated = Color(0xFF1B1C2B)
-    val SurfaceTonal = Color(0xB8141521)
-    val Divider = Color(0x1EFFFFFF)
+    val Background = Color(0xFF090A0F)
+    val Surface = Color(0xFF13151C)
+    val Surface2 = Color(0xFF1E2128)
+    val SurfaceTonal = Color(0xDC13151C)
+    val Hairline = Color(0x12FFFFFF) // Ultra-subtle 7% white hairline, zero harsh neon!
     val Primary = Color(0xFF8A5CF6)
-    val PrimaryDeep = Color(0xFF6B3EE8)
     val PrimarySoft = Color(0xFFC4B5FD)
-    val Cyan = Color(0xFF38BDF8)
-    val Rose = Color(0xFFF472B6)
+    val Secondary = Color(0xFF00D4FF)
+    val Accent = Color(0xFFF5A623)
+    val Rose = Color(0xFFF43F5E)
     val Emerald = Color(0xFF34D399)
-    val Amber = Color(0xFFFBBF24)
-    val TextPrimary = Color(0xFFF7F6FC)
-    val TextSecondary = Color(0xFFA6A4B5)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFFA0A3AD)
+
+    val GradientVioletCyan = Brush.horizontalGradient(listOf(Primary, Secondary))
 }
 
 private val VyroDarkColorScheme = darkColorScheme(
     primary = VyroColors.Primary,
     onPrimary = Color.White,
-    secondary = VyroColors.Cyan,
+    secondary = VyroColors.Secondary,
     onSecondary = Color.Black,
-    background = VyroColors.Oled,
+    background = VyroColors.Background,
     onBackground = VyroColors.TextPrimary,
     surface = VyroColors.Surface,
     onSurface = VyroColors.TextPrimary,
-    surfaceVariant = VyroColors.SurfaceElevated,
+    surfaceVariant = VyroColors.Surface2,
     onSurfaceVariant = VyroColors.TextSecondary
 )
 
 @Composable
 fun VyroTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = VyroDarkColorScheme,
-        content = content
-    )
+    MaterialTheme(colorScheme = VyroDarkColorScheme, content = content)
 }
 
-/**
- * Per-track embedded artwork extractor & cache:
- * Reads each audio file's OWN embedded picture via MediaMetadataRetriever first,
- * so different songs in the same folder NEVER share the same cover or glitch when switching.
- */
 object VyroArtworkCache {
     private val bmpCache = LruCache<Long, Bitmap>(90)
     private val missingIds = mutableSetOf<Long>()
@@ -104,60 +104,40 @@ object VyroArtworkCache {
     suspend fun loadTrackBitmap(context: Context, track: AudioTrack, maxDim: Int = 512): Bitmap? {
         if (track.isCloud) return null
         bmpCache.get(track.id)?.let { return it }
-        synchronized(missingIds) {
-            if (track.id in missingIds) return null
-        }
+        synchronized(missingIds) { if (track.id in missingIds) return null }
 
         val loaded = withContext(Dispatchers.IO) {
             var result: Bitmap? = null
             val mmr = MediaMetadataRetriever()
             try {
-                if (!track.filePath.isNullOrBlank() && File(track.filePath).exists()) {
-                    mmr.setDataSource(track.filePath)
-                } else {
-                    mmr.setDataSource(context, Uri.parse(track.uriString))
-                }
+                if (!track.filePath.isNullOrBlank() && File(track.filePath).exists()) mmr.setDataSource(track.filePath)
+                else mmr.setDataSource(context, Uri.parse(track.uriString))
                 val pic = mmr.embeddedPicture
-                if (pic != null && pic.isNotEmpty()) {
-                    result = decodeSampledBitmap(pic, maxDim)
-                }
+                if (pic != null && pic.isNotEmpty()) result = decodeSampledBitmap(pic, maxDim)
             } catch (_: Throwable) {
-            } finally {
-                runCatching { mmr.release() }
-            }
+            } finally { runCatching { mmr.release() } }
 
             if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching {
-                    result = context.contentResolver.loadThumbnail(
-                        Uri.parse(track.uriString),
-                        Size(maxDim, maxDim),
-                        null
-                    )
-                }
+                runCatching { result = context.contentResolver.loadThumbnail(Uri.parse(track.uriString), Size(maxDim, maxDim), null) }
             }
             result
         }
-
-        if (loaded != null) {
-            bmpCache.put(track.id, loaded)
-        } else {
-            synchronized(missingIds) { missingIds.add(track.id) }
-        }
+        if (loaded != null) bmpCache.put(track.id, loaded)
+        else synchronized(missingIds) { missingIds.add(track.id) }
         return loaded
     }
 
     suspend fun loadTrackColors(context: Context, track: AudioTrack?): Pair<Color, Color> {
-        if (track == null) return VyroColors.Primary to Color(0xFF1F1642)
+        if (track == null) return VyroColors.Primary to Color(0xFF1A1538)
         colorCache.get(track.id)?.let { return it }
-        val bmp = loadTrackBitmap(context, track, maxDim = 256)
-            ?: return VyroColors.Primary to Color(0xFF1F1642)
+        val bmp = loadTrackBitmap(context, track, maxDim = 256) ?: return VyroColors.Primary to Color(0xFF1A1538)
         val pair = withContext(Dispatchers.IO) {
             runCatching {
                 val p = Palette.from(bmp).generate()
                 val c1 = p.getVibrantColor(p.getMutedColor(0xFF8A5CF6.toInt()))
-                val c2 = p.getDarkVibrantColor(p.getDarkMutedColor(0xFF1A1538.toInt()))
+                val c2 = p.getDarkVibrantColor(p.getDarkMutedColor(0xFF13151C.toInt()))
                 Color(c1) to Color(c2)
-            }.getOrDefault(VyroColors.Primary to Color(0xFF1F1642))
+            }.getOrDefault(VyroColors.Primary to Color(0xFF1A1538))
         }
         colorCache.put(track.id, pair)
         return pair
@@ -167,13 +147,8 @@ object VyroArtworkCache {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         var sample = 1
-        while (opts.outWidth / sample > reqSize * 2 || opts.outHeight / sample > reqSize * 2) {
-            sample *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
+        while (opts.outWidth / sample > reqSize * 2 || opts.outHeight / sample > reqSize * 2) sample *= 2
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 }
@@ -187,35 +162,20 @@ fun TrackArtworkImage(
 ) {
     val context = LocalContext.current
     var bmp by remember(track.id) { mutableStateOf(VyroArtworkCache.getCached(track.id)) }
-
-    LaunchedEffect(track.id) {
-        if (bmp == null) {
-            bmp = VyroArtworkCache.loadTrackBitmap(context, track)
-        }
-    }
+    LaunchedEffect(track.id) { if (bmp == null) bmp = VyroArtworkCache.loadTrackBitmap(context, track) }
 
     val shape = RoundedCornerShape(cornerRadius)
     key(track.id) {
         Box(
             modifier = modifier
                 .clip(shape)
-                .background(Brush.linearGradient(listOf(Color(0xFF2B214A), Color(0xFF141521)))),
+                .background(Brush.linearGradient(listOf(Color(0xFF2B1F4E), VyroColors.Surface))),
             contentAlignment = Alignment.Center
         ) {
             if (bmp != null) {
-                Image(
-                    bitmap = bmp!!.asImageBitmap(),
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Image(bitmap = bmp!!.asImageBitmap(), contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
-                Icon(
-                    imageVector = if (track.isCloud) Icons.Rounded.Cloud else Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = VyroColors.PrimarySoft,
-                    modifier = Modifier.size(iconSize)
-                )
+                Icon(if (track.isCloud) Icons.Rounded.Cloud else Icons.Rounded.MusicNote, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(iconSize))
             }
         }
     }
@@ -231,7 +191,7 @@ fun VyroWallpaperBackdrop(
     val animAccent by animateColorAsState(accentColor, tween(700), label = "wpAccent")
     val animSecondary by animateColorAsState(secondaryColor, tween(700), label = "wpSec")
 
-    Box(modifier = modifier.fillMaxSize().background(VyroColors.Oled)) {
+    Box(modifier = modifier.fillMaxSize().background(VyroColors.Background)) {
         val resId = wallpaper.drawableRes
         if (resId != null) {
             Image(
@@ -241,27 +201,15 @@ fun VyroWallpaperBackdrop(
                 modifier = Modifier.fillMaxSize()
             )
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0x38090A0F), Color(0x52090A0F), Color(0xD6090A0F))
-                        )
-                    )
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(Color(0x45090A0F), Color(0x66090A0F), Color(0xE0090A0F)))
+                )
             )
         } else if (wallpaper == VyroWallpaper.DYNAMIC_GLOW) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                animAccent.copy(alpha = 0.55f),
-                                animSecondary.copy(alpha = 0.35f),
-                                VyroColors.Oled
-                            )
-                        )
-                    )
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(animAccent.copy(alpha = 0.45f), animSecondary.copy(alpha = 0.25f), VyroColors.Background))
+                )
             )
         }
     }
@@ -270,7 +218,7 @@ fun VyroWallpaperBackdrop(
 @Composable
 fun VyroTonalCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 18.dp,
     containerColor: Color = VyroColors.SurfaceTonal,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -279,93 +227,87 @@ fun VyroTonalCard(
     val base = modifier
         .clip(shape)
         .background(containerColor)
+        .border(BorderStroke(0.8.dp, VyroColors.Hairline), shape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
     Column(modifier = base, content = content)
 }
 
 @Composable
-fun VyroInfoButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
+fun VyroInfoButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(26.dp)
+            .size(24.dp)
             .clip(CircleShape)
-            .background(Color(0x22FFFFFF))
+            .background(Color(0x20FFFFFF))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "i",
-            color = VyroColors.PrimarySoft,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Text("i", color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-fun VyroInfoDialog(
-    title: String,
-    description: String,
-    onDismiss: () -> Unit
-) {
+fun VyroInfoDialog(title: String, description: String, isAr: Boolean, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = VyroColors.SurfaceElevated,
+        containerColor = VyroColors.Surface,
         shape = RoundedCornerShape(24.dp),
         icon = {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(VyroColors.Primary.copy(alpha = 0.22f)),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(modifier = Modifier.size(44.dp).clip(CircleShape).background(VyroColors.Primary.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.Info, contentDescription = null, tint = VyroColors.PrimarySoft)
             }
         },
-        title = {
-            Text(
-                text = title,
-                color = VyroColors.TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-        },
-        text = {
-            Text(
-                text = description,
-                color = VyroColors.TextSecondary,
-                fontSize = 14.sp,
-                lineHeight = 22.sp
-            )
-        },
+        title = { Text(title, color = VyroColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) },
+        text = { Text(description, color = VyroColors.TextSecondary, fontSize = 14.sp, lineHeight = 22.sp) },
         confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-            ) {
-                Text("فهمت", color = Color.White, fontWeight = FontWeight.Bold)
+            Button(onClick = onDismiss, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)) {
+                Text(if (isAr) "فهمت" else "Got it", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     )
 }
 
 @Composable
+fun VyroConfirmDialog(
+    title: String,
+    message: String,
+    isAr: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = VyroColors.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(title, color = VyroColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = { Text(message, color = VyroColors.TextSecondary, fontSize = 14.sp) },
+        confirmButton = {
+            Button(onClick = { onConfirm(); onDismiss() }, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Rose)) {
+                Text(if (isAr) "تأكيد" else "Confirm", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (isAr) "إلغاء" else "Cancel", color = VyroColors.TextSecondary) }
+        }
+    )
+}
+
+/**
+ * Exact Floating Glass Bottom Nav Bar from Screen 1 of VYRO 6.0 Showcase Board:
+ * Music • Videos • Cloud • Devices
+ */
+@Composable
 fun VyroFloatingNavBar(
     selectedTab: VyroTab,
+    isAr: Boolean,
     onSelect: (VyroTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val items = listOf(
-        Triple(VyroTab.HOME, Icons.Rounded.MusicNote, "الموسيقى"),
-        Triple(VyroTab.VIDEOS, Icons.Rounded.SmartDisplay, "الفيديو"),
-        Triple(VyroTab.CLOUD, Icons.Rounded.Cloud, "السحابة"),
-        Triple(VyroTab.SETTINGS, Icons.Rounded.Tune, "الإعدادات")
+        Pair(VyroTab.MUSIC, Icons.Rounded.MusicNote),
+        Pair(VyroTab.VIDEOS, Icons.Rounded.PlayCircleOutline),
+        Pair(VyroTab.CLOUD, Icons.Rounded.CloudQueue),
+        Pair(VyroTab.DEVICES, Icons.Rounded.Devices)
     )
 
     Box(
@@ -378,109 +320,141 @@ fun VyroFloatingNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(30.dp))
-                .background(Color(0xF0141521))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color(0xF213151C))
+                .border(0.8.dp, VyroColors.Hairline, RoundedCornerShape(26.dp))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items.forEach { (tab, icon, label) ->
-                val isSelected = tab == selectedTab
-                val tint by animateColorAsState(
-                    if (isSelected) VyroColors.Primary else VyroColors.TextSecondary,
-                    label = "navTint"
-                )
+            items.forEach { (tab, icon) ->
+                val selected = tab == selectedTab
+                val tint by animateColorAsState(if (selected) VyroColors.Primary else VyroColors.TextSecondary, label = "navTint")
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onSelect(tab) }
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = tint,
-                        modifier = Modifier.size(23.dp)
-                    )
-                    Text(
-                        text = label,
-                        color = tint,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1
-                    )
+                    Icon(icon, contentDescription = tab.label(isAr), tint = tint, modifier = Modifier.size(23.dp))
+                    Text(tab.label(isAr), color = tint, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
                 }
             }
         }
     }
 }
 
+/**
+ * Exact Screen 5 of VYRO 6.0 Showcase Board: "Welcome to VYRO 6.0"
+ * Flowing aurora/gold backdrop, top X close button, 5 violet icon cards, pinned "Got It" pill!
+ */
 @Composable
-fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
+fun WelcomeVyro60Dialog(isAr: Boolean, onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 30.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(VyroColors.Surface)
-                .padding(22.dp)
+                .fillMaxSize()
+                .background(VyroColors.Background)
         ) {
+            Image(
+                painter = painterResource(id = R.drawable.bg_welcome_wave),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(Color(0x55090A0F), Color(0xB8090A0F), Color(0xF2090A0F)))
+                )
+            )
+
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Top close X button (exact match to Screen 5!)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = if (isAr) "إغلاق" else "Close", tint = Color.White)
+                    }
+                }
+
                 Column(
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1f)
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_vyro_brand),
-                        contentDescription = "VYRO 6.0 TITAN",
-                        modifier = Modifier
-                            .size(62.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                    )
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "مرحباً بك في VYRO 6.0 TITAN",
-                        color = VyroColors.TextPrimary,
-                        fontSize = 21.sp,
+                        text = if (isAr) "مرحباً بك في\nVYRO 6.0" else "Welcome to\nVYRO 6.0",
+                        color = Color.White,
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "تطوير محمد طارق • كل محركات TITAN مع جيل 6.0 الجديد",
+                        text = if (isAr) "تجربة أقوى، أنقى، وأكثر أناقة — تطوير محمد طارق" else "A more powerful, more beautiful experience\nDeveloped by Mohamed Tarek",
                         color = VyroColors.TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
 
-                    WelcomeRow(Icons.Rounded.SurroundSound, "محرك TITAN الصوتي + 8D حقيقي", "صوت محيطي يدور حولك بدون غروشة مع معادل 5 قنوات و12 وضعاً.")
-                    WelcomeRow(Icons.Rounded.BluetoothAudio, "مركز البلوتوث الذكي + هولوجرام 3D", "بطارية الإيربودز، مجسّم تفاعلي ثلاثي الأبعاد، ووضع السيارة.")
-                    WelcomeRow(Icons.Rounded.ContentCut, "مقص نغمات الرنين + كلمات كاريوكي", "قص أي مقطع وتعيينه نغمة رنين مباشرة، وكلمات متزامنة مجاناً.")
-                    WelcomeRow(Icons.Rounded.CloudDone, "سحابة Google Drive + مشغل الفيديو", "ارفع وشغّل أغانيك أونلاين، وشغّل كل صيغ الفيديو بـ HW/SW و8D.")
-                    WelcomeRow(Icons.Rounded.Wallpaper, "5 خلفيات حقيقية وزر شرح (i)", "واجهات هادئة بدون إطارات حادة وشرح مبسّط لكل ميزة.")
+                    Spacer(Modifier.height(6.dp))
+
+                    WelcomeBoardRow(
+                        Icons.Rounded.MusicNote,
+                        if (isAr) "مشغّل شامل للصوت والفيديو" else "All-Format Player",
+                        if (isAr) "تشغيل جميع صيغ الموسيقى والفيديو بـ HW/SW" else "Music & All Video Formats (HW/SW)"
+                    )
+                    WelcomeBoardRow(
+                        Icons.Rounded.CloudDone,
+                        if (isAr) "المزامنة السحابية" else "Cloud Sync",
+                        if (isAr) "Google Drive لرفع الأغاني والنسخ الاحتياطي" else "Google Drive Music & Automatic Backup"
+                    )
+                    WelcomeBoardRow(
+                        Icons.Rounded.Bluetooth,
+                        if (isAr) "مركز البلوتوث والهولوجرام 3D" else "Smart Bluetooth",
+                        if (isAr) "بطارية AirPods، مجسّم 3D، ووضع السيارة" else "AirPods Battery, 3D Hologram & Car Mode"
+                    )
+                    WelcomeBoardRow(
+                        Icons.Rounded.Palette,
+                        if (isAr) "تصميم عصري و5 خلفيات فاخرة" else "Modern Design",
+                        if (isAr) "واجهة OLED أنيقة، 14 ويدجت، وزر شرح (i)" else "Pure & Elegant OLED UI + 5 Wallpapers"
+                    )
+                    WelcomeBoardRow(
+                        Icons.Rounded.Bolt,
+                        if (isAr) "محرك TITAN 8D ومقص النغمات" else "Performance Boost",
+                        if (isAr) "صوت محيطي 8D بدون غروشة + كلمات كاريوكي" else "True 8D PCM DSP, Karaoke Lyrics & Cutter"
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(Modifier.height(14.dp))
 
+                // Pinned bottom full-width violet pill button ("Got It" / "ابدأ الآن")
                 Button(
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(27.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                 ) {
-                    Text("ابدأ الاستماع الآن", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isAr) "فهمت — ابدأ الآن" else "Got It",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -488,20 +462,29 @@ fun WelcomeVyro60Dialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun WelcomeRow(icon: ImageVector, title: String, desc: String) {
+private fun WelcomeBoardRow(icon: ImageVector, title: String, subtitle: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(VyroColors.SurfaceElevated)
-            .padding(11.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xA813151C))
+            .border(0.8.dp, VyroColors.Hairline, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(22.dp))
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(VyroColors.Primary.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(22.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = VyroColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(desc, color = VyroColors.TextSecondary, fontSize = 11.sp, lineHeight = 16.sp)
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = VyroColors.TextSecondary, fontSize = 12.sp)
         }
     }
 }
@@ -515,15 +498,19 @@ fun formatDuration(ms: Long): String {
     else String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
-fun formatHoursMinutes(seconds: Long): String {
+fun formatHoursMinutes(seconds: Long, isAr: Boolean): String {
     val hrs = seconds / 3600L
     val mins = (seconds % 3600L) / 60L
-    return if (hrs > 0L) "$hrs س $mins د" else "$mins دقيقة"
+    return if (isAr) {
+        if (hrs > 0L) "$hrs س $mins د" else "$mins دقيقة"
+    } else {
+        if (hrs > 0L) "${hrs}h ${mins}m" else "${mins} min"
+    }
 }
 
 fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"
     val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1024.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    return if (mb >= 1024.0) String.format(Locale.US, "%.1f GB", mb / 1024.0)
     else String.format(Locale.US, "%.1f MB", mb)
 }

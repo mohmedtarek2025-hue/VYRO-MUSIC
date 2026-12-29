@@ -49,16 +49,8 @@ class VyroRenderersFactory(
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
         if (preferSoftwareVideo) {
             setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                val all = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder
-                )
-                if (mimeType.startsWith("video/")) {
-                    all.filter { it.softwareOnly } + all.filter { !it.softwareOnly }
-                } else {
-                    all
-                }
+                val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                if (mimeType.startsWith("video/")) all.filter { it.softwareOnly } + all.filter { !it.softwareOnly } else all
             }
         }
     }
@@ -123,6 +115,9 @@ object VyroPlayerHost {
     private val _playbackPitch = MutableStateFlow(1.0f)
     val playbackPitch: StateFlow<Float> = _playbackPitch.asStateFlow()
 
+    private val _crossfadeSec = MutableStateFlow(0)
+    val crossfadeSec: StateFlow<Int> = _crossfadeSec.asStateFlow()
+
     private val _sleepRemainingMs = MutableStateFlow(0L)
     val sleepRemainingMs: StateFlow<Long> = _sleepRemainingMs.asStateFlow()
 
@@ -138,6 +133,7 @@ object VyroPlayerHost {
     fun initPrefs(context: Context) {
         appContext = context.applicationContext
         VyroDspController.loadFromPrefs(VyroPrefs.prefs(context))
+        _crossfadeSec.value = VyroPrefs.getCrossfadeSec(context)
         _dspUiVersion.value = VyroDspController.version
         registerMediaObserver(context.applicationContext)
     }
@@ -145,16 +141,10 @@ object VyroPlayerHost {
     private fun registerMediaObserver(context: Context) {
         if (mediaObserver != null) return
         val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                scanDeviceAudio(context)
-            }
+            override fun onChange(selfChange: Boolean) { scanDeviceAudio(context) }
         }
         runCatching {
-            context.contentResolver.registerContentObserver(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                true,
-                obs
-            )
+            context.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs)
             mediaObserver = obs
         }
     }
@@ -174,33 +164,25 @@ object VyroPlayerHost {
     fun attachService(context: Context, exoPlayer: ExoPlayer) {
         appContext = context.applicationContext
         VyroDspController.loadFromPrefs(VyroPrefs.prefs(context))
+        _crossfadeSec.value = VyroPrefs.getCrossfadeSec(context)
         _dspUiVersion.value = VyroDspController.version
         player = exoPlayer
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlaying.value = isPlaying
-                if (isPlaying) {
-                    playSessionStartMs = System.currentTimeMillis()
-                } else {
-                    flushListeningTime()
-                }
+                if (isPlaying) playSessionStartMs = System.currentTimeMillis() else flushListeningTime()
                 appContext?.let { ctx ->
                     _currentTrack.value?.let { t ->
-                        if (!t.isCloud && t.id > 0) {
-                            VyroPrefs.saveLastPlayback(ctx, t.id, exoPlayer.currentPosition)
-                        }
+                        if (!t.isCloud && t.id > 0) VyroPrefs.saveLastPlayback(ctx, t.id, exoPlayer.currentPosition)
                     }
                     VyroWidgetProvider.updateAllWidgets(ctx)
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    _durationMs.value = exoPlayer.duration.coerceAtLeast(0L)
-                } else if (playbackState == Player.STATE_ENDED) {
-                    handleTrackEnded()
-                }
+                if (playbackState == Player.STATE_READY) _durationMs.value = exoPlayer.duration.coerceAtLeast(0L)
+                else if (playbackState == Player.STATE_ENDED) handleTrackEnded()
             }
         })
 
@@ -208,33 +190,42 @@ object VyroPlayerHost {
         pendingAction = null
     }
 
-    fun detachService() {
-        flushListeningTime()
-        player = null
-    }
+    fun detachService() { flushListeningTime(); player = null }
 
     fun tickPlayback() {
         val p = player ?: return
         if (p.isPlaying) {
             val pos = p.currentPosition.coerceAtLeast(0L)
+            val dur = p.duration.coerceAtLeast(0L)
             _positionMs.value = pos
-            if (p.duration > 0L) _durationMs.value = p.duration
+            if (dur > 0L) _durationMs.value = dur
+
+            // Smooth real Crossfade fade-in / fade-out
+            val cf = _crossfadeSec.value
+            if (cf > 0 && dur > cf * 2000L) {
+                val window = cf * 1000L
+                val rem = dur - pos
+                p.volume = when {
+                    rem in 1..window -> (rem.toFloat() / window.toFloat()).coerceIn(0.12f, 1f)
+                    pos in 0..window -> (pos.toFloat() / window.toFloat()).coerceIn(0.20f, 1f)
+                    else -> 1f
+                }
+            } else if (p.volume != 1f) {
+                p.volume = 1f
+            }
+
             saveCounter++
             if (saveCounter >= 6) {
                 saveCounter = 0
                 val ctx = appContext
                 val tr = _currentTrack.value
-                if (ctx != null && tr != null && !tr.isCloud && tr.id > 0) {
-                    VyroPrefs.saveLastPlayback(ctx, tr.id, pos)
-                }
+                if (ctx != null && tr != null && !tr.isCloud && tr.id > 0) VyroPrefs.saveLastPlayback(ctx, tr.id, pos)
             }
         }
         if (_sleepRemainingMs.value > 0L) {
             val next = (_sleepRemainingMs.value - 500L).coerceAtLeast(0L)
             _sleepRemainingMs.value = next
-            if (next == 0L && p.isPlaying) {
-                p.pause()
-            }
+            if (next == 0L && p.isPlaying) p.pause()
         }
     }
 
@@ -244,25 +235,18 @@ object VyroPlayerHost {
             val found = mutableListOf<AudioTrack>()
             val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             val projection = buildList {
-                add(MediaStore.Audio.Media._ID)
-                add(MediaStore.Audio.Media.TITLE)
-                add(MediaStore.Audio.Media.ARTIST)
-                add(MediaStore.Audio.Media.ALBUM)
-                add(MediaStore.Audio.Media.DURATION)
-                add(MediaStore.Audio.Media.SIZE)
-                add(MediaStore.Audio.Media.DATE_ADDED)
-                add(MediaStore.Audio.Media.DATA)
+                add(MediaStore.Audio.Media._ID); add(MediaStore.Audio.Media.TITLE)
+                add(MediaStore.Audio.Media.ARTIST); add(MediaStore.Audio.Media.ALBUM)
+                add(MediaStore.Audio.Media.DURATION); add(MediaStore.Audio.Media.SIZE)
+                add(MediaStore.Audio.Media.DATE_ADDED); add(MediaStore.Audio.Media.DATA)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    add(MediaStore.Audio.Media.IS_TRASHED)
-                    add(MediaStore.Audio.Media.IS_PENDING)
+                    add(MediaStore.Audio.Media.IS_TRASHED); add(MediaStore.Audio.Media.IS_PENDING)
                 }
             }.toTypedArray()
 
             val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 3000 AND ${MediaStore.Audio.Media.SIZE} > 0"
-            val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-
             runCatching {
-                context.contentResolver.query(uri, projection, selection, null, sortOrder)?.use { c ->
+                context.contentResolver.query(uri, projection, selection, null, "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { c ->
                     val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                     val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                     val artistCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -277,27 +261,22 @@ object VyroPlayerHost {
                     while (c.moveToNext()) {
                         if (trashedCol >= 0 && c.getInt(trashedCol) != 0) continue
                         if (pendingCol >= 0 && c.getInt(pendingCol) != 0) continue
-
                         val id = c.getLong(idCol)
                         val path = if (dataCol >= 0) c.getString(dataCol) else null
                         val contentUri = ContentUris.withAppendedId(uri, id)
-
-                        val existsOnDisk = if (!path.isNullOrBlank()) {
+                        val exists = if (!path.isNullOrBlank()) {
                             val f = File(path)
                             if (f.exists()) f.length() > 0L
                             else runCatching { context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { true } ?: false }.getOrDefault(false)
-                        } else {
-                            runCatching { context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { true } ?: false }.getOrDefault(false)
-                        }
-                        if (!existsOnDisk) continue
-
+                        } else runCatching { context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { true } ?: false }.getOrDefault(false)
+                        if (!exists) continue
                         val folder = if (!path.isNullOrBlank()) File(path).parentFile?.name ?: "Music" else "Music"
                         found.add(
                             AudioTrack(
                                 id = id,
-                                title = c.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "مقطع صوتي",
-                                artist = c.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "فنان غير معروف",
-                                album = c.getString(albumCol)?.takeIf { it.isNotBlank() } ?: "ألبوم عام",
+                                title = c.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Audio Track",
+                                artist = c.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Unknown Artist",
+                                album = c.getString(albumCol)?.takeIf { it.isNotBlank() } ?: "Album",
                                 durationMs = c.getLong(durCol),
                                 uriString = contentUri.toString(),
                                 filePath = path,
@@ -312,15 +291,11 @@ object VyroPlayerHost {
 
             val validIds = found.map { it.id }.toSet()
             _tracks.value = found
-
             if (_queue.value.isNotEmpty()) {
-                val cleanedQueue = _queue.value.filter { it.isCloud || it.id < 0 || it.id in validIds }
-                _queue.value = if (cleanedQueue.isNotEmpty()) cleanedQueue else found
-            } else if (found.isNotEmpty()) {
-                _queue.value = found
-            }
+                val cleaned = _queue.value.filter { it.isCloud || it.id < 0 || it.id in validIds }
+                _queue.value = if (cleaned.isNotEmpty()) cleaned else found
+            } else if (found.isNotEmpty()) _queue.value = found
 
-            // Restore last played song + full library queue (5.2.1-TITAN smart restore!)
             if (_currentTrack.value == null && found.isNotEmpty()) {
                 val lastId = VyroPrefs.getLastTrackId(context)
                 val lastPos = VyroPrefs.getLastPosMs(context)
@@ -339,27 +314,18 @@ object VyroPlayerHost {
 
     private fun ensureServiceAndRun(context: Context, action: () -> Unit) {
         appContext = context.applicationContext
-        if (player != null) {
-            action()
-        } else {
+        if (player != null) action()
+        else {
             pendingAction = action
-            runCatching {
-                ContextCompat.startForegroundService(
-                    context.applicationContext,
-                    Intent(context.applicationContext, VyroPlaybackService::class.java)
-                )
-            }
+            runCatching { ContextCompat.startForegroundService(context.applicationContext, Intent(context.applicationContext, VyroPlaybackService::class.java)) }
         }
     }
 
     fun playTrack(context: Context, track: AudioTrack, newQueue: List<AudioTrack>? = null, seekToMs: Long = 0L) {
-        if (newQueue != null && newQueue.isNotEmpty()) {
-            _queue.value = newQueue
-        } else if (_queue.value.size <= 1 && _tracks.value.isNotEmpty() && !track.isCloud && track.id > 0) {
-            _queue.value = _tracks.value
-        } else if (_queue.value.isEmpty()) {
-            _queue.value = listOf(track)
-        }
+        if (newQueue != null && newQueue.isNotEmpty()) _queue.value = newQueue
+        else if (_queue.value.size <= 1 && _tracks.value.isNotEmpty() && !track.isCloud && track.id > 0) _queue.value = _tracks.value
+        else if (_queue.value.isEmpty()) _queue.value = listOf(track)
+
         val idx = _queue.value.indexOfFirst { it.id == track.id && it.uriString == track.uriString }
         _currentIndex.value = if (idx >= 0) idx else 0
         _currentTrack.value = track
@@ -377,14 +343,9 @@ object VyroPlayerHost {
             val p = player ?: return@ensureServiceAndRun
             val mediaItem = MediaItem.Builder()
                 .setUri(track.uriString)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(track.title)
-                        .setArtist(track.artist)
-                        .setAlbumTitle(track.album)
-                        .build()
-                )
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album).build())
                 .build()
+            p.volume = 1f
             p.setMediaItem(mediaItem)
             p.playbackParameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
             p.prepare()
@@ -396,28 +357,15 @@ object VyroPlayerHost {
 
     fun playVideoAsBackgroundAudio(context: Context, video: VideoItem, startPosMs: Long = 0L) {
         val pseudoTrack = AudioTrack(
-            id = -video.id,
-            title = video.title,
-            artist = "صوت الفيديو في الخلفية",
-            album = video.folderName,
-            durationMs = video.durationMs,
-            uriString = video.uriString,
-            filePath = video.filePath,
-            folderName = video.folderName,
-            sizeBytes = video.sizeBytes,
-            dateAdded = video.dateAdded
+            id = -video.id, title = video.title, artist = "VYRO Video Audio", album = video.folderName,
+            durationMs = video.durationMs, uriString = video.uriString, filePath = video.filePath,
+            folderName = video.folderName, sizeBytes = video.sizeBytes, dateAdded = video.dateAdded
         )
-        _currentTrack.value = pseudoTrack
-        _queue.value = listOf(pseudoTrack)
-        _currentIndex.value = 0
+        _currentTrack.value = pseudoTrack; _queue.value = listOf(pseudoTrack); _currentIndex.value = 0
 
         ensureServiceAndRun(context) {
             val p = player ?: return@ensureServiceAndRun
-            val mediaItem = MediaItem.Builder()
-                .setUri(video.uriString)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(video.title).setArtist("VYRO Video Audio").build())
-                .build()
-            p.setMediaItem(mediaItem)
+            p.setMediaItem(MediaItem.Builder().setUri(video.uriString).setMediaMetadata(MediaMetadata.Builder().setTitle(video.title).setArtist("VYRO Video Audio").build()).build())
             p.prepare()
             if (startPosMs > 0L) p.seekTo(startPosMs)
             p.play()
@@ -428,38 +376,21 @@ object VyroPlayerHost {
     fun playCloudStream(context: Context, item: CloudTrackItem, accessToken: String) {
         val streamUrl = "https://www.googleapis.com/drive/v3/files/${item.id}?alt=media"
         val cloudTrack = AudioTrack(
-            id = item.id.hashCode().toLong(),
-            title = item.name.substringBeforeLast('.'),
-            artist = "سحابة VYRO (Google Drive)",
-            album = "VYRO Cloud",
-            durationMs = 0L,
-            uriString = streamUrl,
-            filePath = null,
-            folderName = "VYRO Cloud",
-            sizeBytes = item.sizeBytes,
-            dateAdded = System.currentTimeMillis() / 1000L,
-            isCloud = true,
-            cloudFileId = item.id
+            id = item.id.hashCode().toLong(), title = item.name.substringBeforeLast('.'), artist = "VYRO Cloud",
+            album = "Google Drive", durationMs = 0L, uriString = streamUrl, filePath = null,
+            folderName = "VYRO Cloud", sizeBytes = item.sizeBytes, dateAdded = System.currentTimeMillis() / 1000L,
+            isCloud = true, cloudFileId = item.id
         )
-        _currentTrack.value = cloudTrack
-        _queue.value = listOf(cloudTrack)
-        _currentIndex.value = 0
-        _accentColor.value = VyroColors.Cyan
-        _secondaryColor.value = Color(0xFF142238)
+        _currentTrack.value = cloudTrack; _queue.value = listOf(cloudTrack); _currentIndex.value = 0
+        _accentColor.value = VyroColors.Secondary; _secondaryColor.value = Color(0xFF132238)
 
         ensureServiceAndRun(context) {
             val p = player ?: return@ensureServiceAndRun
-            val dsFactory = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(mapOf("Authorization" to "Bearer $accessToken"))
-            val mediaItem = MediaItem.Builder()
-                .setUri(streamUrl)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(cloudTrack.title).setArtist("VYRO Cloud").build())
-                .build()
-            val source = ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
-            p.setMediaSource(source)
+            val dsFactory = DefaultHttpDataSource.Factory().setDefaultRequestProperties(mapOf("Authorization" to "Bearer $accessToken"))
+            val mediaItem = MediaItem.Builder().setUri(streamUrl).setMediaMetadata(MediaMetadata.Builder().setTitle(cloudTrack.title).setArtist("VYRO Cloud").build()).build()
+            p.setMediaSource(ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem))
             p.playbackParameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
-            p.prepare()
-            p.play()
+            p.prepare(); p.play()
             VyroWidgetProvider.updateAllWidgets(context)
         }
     }
@@ -468,37 +399,24 @@ object VyroPlayerHost {
         val p = player
         if (p == null) {
             val fallback = _currentTrack.value ?: _tracks.value.firstOrNull() ?: return
-            val q = if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }
-            playTrack(context, fallback, q, seekToMs = _positionMs.value)
+            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = _positionMs.value)
             return
         }
-        if (p.isPlaying) {
-            p.pause()
-        } else {
-            if (p.mediaItemCount == 0) {
-                val fallback = _currentTrack.value ?: _tracks.value.firstOrNull() ?: return
-                val q = if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }
-                playTrack(context, fallback, q, seekToMs = _positionMs.value)
-            } else {
-                p.play()
-            }
-        }
+        if (p.isPlaying) p.pause()
+        else if (p.mediaItemCount == 0) {
+            val fallback = _currentTrack.value ?: _tracks.value.firstOrNull() ?: return
+            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = _positionMs.value)
+        } else p.play()
         VyroWidgetProvider.updateAllWidgets(context)
     }
 
-    fun pauseIfPlaying() {
-        player?.let { if (it.isPlaying) it.pause() }
-    }
+    fun pauseIfPlaying() { player?.let { if (it.isPlaying) it.pause() } }
 
     fun smartNext(context: Context) {
         val q = if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { _queue.value }
         if (q.isEmpty()) return
         val curIdx = q.indexOfFirst { it.id == _currentTrack.value?.id }.coerceAtLeast(_currentIndex.value)
-        val nextIdx = if (_shuffleEnabled.value && q.size > 1) {
-            (q.indices - curIdx).random()
-        } else {
-            (curIdx + 1) % q.size
-        }
+        val nextIdx = if (_shuffleEnabled.value && q.size > 1) (q.indices - curIdx).random() else (curIdx + 1) % q.size
         playTrack(context, q[nextIdx], q)
     }
 
@@ -516,24 +434,17 @@ object VyroPlayerHost {
         playTrack(context, q[index], q)
     }
 
-    fun seekTo(ms: Long) {
-        player?.seekTo(ms.coerceAtLeast(0L))
-        _positionMs.value = ms.coerceAtLeast(0L)
-    }
-
-    fun seekBy(deltaMs: Long) {
-        val target = (_positionMs.value + deltaMs).coerceIn(0L, _durationMs.value.coerceAtLeast(1L))
-        seekTo(target)
-    }
-
+    fun seekTo(ms: Long) { player?.seekTo(ms.coerceAtLeast(0L)); _positionMs.value = ms.coerceAtLeast(0L) }
+    fun seekBy(deltaMs: Long) { seekTo((_positionMs.value + deltaMs).coerceIn(0L, _durationMs.value.coerceAtLeast(1L))) }
     fun toggleShuffle() { _shuffleEnabled.value = !_shuffleEnabled.value }
-
     fun cycleRepeatMode() {
-        _repeatMode.value = when (_repeatMode.value) {
-            RepeatMode.OFF -> RepeatMode.ALL
-            RepeatMode.ALL -> RepeatMode.ONE
-            RepeatMode.ONE -> RepeatMode.OFF
-        }
+        _repeatMode.value = when (_repeatMode.value) { RepeatMode.OFF -> RepeatMode.ALL; RepeatMode.ALL -> RepeatMode.ONE; RepeatMode.ONE -> RepeatMode.OFF }
+    }
+
+    fun setCrossfadeSec(context: Context, sec: Int) {
+        val c = sec.coerceIn(0, 12)
+        _crossfadeSec.value = c
+        VyroPrefs.setCrossfadeSec(context, c)
     }
 
     fun executeSmartTouchAction(context: Context, action: SmartTouchAction) {
@@ -547,102 +458,48 @@ object VyroPlayerHost {
         }
     }
 
-    // ---- Real-Time DSP Controls ----
     private fun commitDsp(context: Context) {
         VyroDspController.bump()
         VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
         _dspUiVersion.value = VyroDspController.version
     }
 
-    fun set8DEnabled(context: Context, enabled: Boolean) {
-        VyroDspController.spatial8DEnabled = enabled
-        commitDsp(context)
-    }
-
-    fun setEqEnabled(context: Context, enabled: Boolean) {
-        VyroDspController.eqEnabled = enabled
-        commitDsp(context)
-    }
-
+    fun set8DEnabled(context: Context, enabled: Boolean) { VyroDspController.spatial8DEnabled = enabled; commitDsp(context) }
+    fun setEqEnabled(context: Context, enabled: Boolean) { VyroDspController.eqEnabled = enabled; commitDsp(context) }
     fun setEqBand(context: Context, index: Int, value: Float) {
         val v = value.coerceIn(-1f, 1f)
-        when (index) {
-            0 -> VyroDspController.band0 = v
-            1 -> VyroDspController.band1 = v
-            2 -> VyroDspController.band2 = v
-            3 -> VyroDspController.band3 = v
-            4 -> VyroDspController.band4 = v
-        }
-        VyroDspController.activePresetId = "custom"
-        commitDsp(context)
+        when (index) { 0 -> VyroDspController.band0 = v; 1 -> VyroDspController.band1 = v; 2 -> VyroDspController.band2 = v; 3 -> VyroDspController.band3 = v; 4 -> VyroDspController.band4 = v }
+        VyroDspController.activePresetId = "custom"; commitDsp(context)
     }
-
-    fun applyPreset(context: Context, preset: VyroAudioPreset) {
-        VyroDspController.applyPreset(preset)
-        VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
-        _dspUiVersion.value = VyroDspController.version
-    }
-
+    fun applyPreset(context: Context, preset: VyroAudioPreset) { VyroDspController.applyPreset(preset); VyroDspController.saveToPrefs(VyroPrefs.prefs(context)); _dspUiVersion.value = VyroDspController.version }
     fun setBass(context: Context, v: Int) { VyroDspController.bassStrength = v.coerceIn(0, 100); commitDsp(context) }
     fun setVirtualizer(context: Context, v: Int) { VyroDspController.virtualizerStrength = v.coerceIn(0, 100); commitDsp(context) }
     fun setLuxuryTone(context: Context, v: Int) { VyroDspController.luxuryTone = v.coerceIn(0, 100); commitDsp(context) }
     fun setVocalClarity(context: Context, v: Int) { VyroDspController.vocalClarity = v.coerceIn(0, 100); commitDsp(context) }
     fun setMegaAmp(context: Context, v: Int) { VyroDspController.loudnessGain = v.coerceIn(0, 100); commitDsp(context) }
-
-    fun resetEq(context: Context) {
-        VyroDspController.resetEqOnly()
-        VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
-        _dspUiVersion.value = VyroDspController.version
-    }
-
-    fun resetEnhancers(context: Context) {
-        VyroDspController.resetEnhancersOnly()
-        VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
-        _dspUiVersion.value = VyroDspController.version
-    }
-
+    fun resetEq(context: Context) { VyroDspController.resetEqOnly(); VyroDspController.saveToPrefs(VyroPrefs.prefs(context)); _dspUiVersion.value = VyroDspController.version }
+    fun resetEnhancers(context: Context) { VyroDspController.resetEnhancersOnly(); VyroDspController.saveToPrefs(VyroPrefs.prefs(context)); _dspUiVersion.value = VyroDspController.version }
     fun resetAllAudio(context: Context) {
-        VyroDspController.resetAllAudioDefaults()
-        VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
-        setPlaybackSpeed(1.0f)
-        setPlaybackPitch(1.0f)
-        setSleepTimerMinutes(0)
-        _dspUiVersion.value = VyroDspController.version
+        VyroDspController.resetAllAudioDefaults(); VyroDspController.saveToPrefs(VyroPrefs.prefs(context))
+        setPlaybackSpeed(1.0f); setPlaybackPitch(1.0f); setSleepTimerMinutes(0); _dspUiVersion.value = VyroDspController.version
     }
-
-    fun setPlaybackSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.5f, 2.0f)
-        _playbackSpeed.value = clamped
-        player?.playbackParameters = PlaybackParameters(clamped, _playbackPitch.value)
-    }
-
-    fun setPlaybackPitch(pitch: Float) {
-        val clamped = pitch.coerceIn(0.6f, 1.5f)
-        _playbackPitch.value = clamped
-        player?.playbackParameters = PlaybackParameters(_playbackSpeed.value, clamped)
-    }
-
-    fun setSleepTimerMinutes(minutes: Int) {
-        _sleepRemainingMs.value = if (minutes <= 0) 0L else minutes * 60_000L
-    }
+    fun setPlaybackSpeed(speed: Float) { val c = speed.coerceIn(0.5f, 2.0f); _playbackSpeed.value = c; player?.playbackParameters = PlaybackParameters(c, _playbackPitch.value) }
+    fun setPlaybackPitch(pitch: Float) { val c = pitch.coerceIn(0.6f, 1.5f); _playbackPitch.value = c; player?.playbackParameters = PlaybackParameters(_playbackSpeed.value, c) }
+    fun setSleepTimerMinutes(minutes: Int) { _sleepRemainingMs.value = if (minutes <= 0) 0L else minutes * 60_000L }
 
     private fun handleTrackEnded() {
         val ctx = appContext ?: return
         when (_repeatMode.value) {
             RepeatMode.ONE -> { player?.seekTo(0L); player?.play() }
             RepeatMode.ALL -> smartNext(ctx)
-            RepeatMode.OFF -> {
-                val q = _queue.value
-                if (_currentIndex.value in 0 until q.lastIndex) smartNext(ctx)
-            }
+            RepeatMode.OFF -> { if (_currentIndex.value in 0 until _queue.value.lastIndex) smartNext(ctx) }
         }
     }
 
     private fun updateArtworkPalette(context: Context, track: AudioTrack) {
         scope.launch {
             val (c1, c2) = VyroArtworkCache.loadTrackColors(context, track)
-            _accentColor.value = c1
-            _secondaryColor.value = c2
+            _accentColor.value = c1; _secondaryColor.value = c2
         }
     }
 }
@@ -660,21 +517,16 @@ class VyroPlaybackService : MediaSessionService() {
             val dev = VyroBluetoothEngine.extractDeviceExtra(intent) ?: return
             val isConnected = when (action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> true
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ->
-                    intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_CONNECTED
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_CONNECTED
                 else -> false
             }
             if (isConnected) {
                 val cat = VyroBluetoothEngine.classifyDevice(dev)
                 val prof = VyroBluetoothEngine.loadProfile(VyroPrefs.prefs(ctx), dev.address, cat)
                 VyroBluetoothEngine.applyProfileToDsp(ctx, prof)
-                if (cat == BtDeviceCategory.CAR_AUDIO && prof.forceCarMusic) {
-                    VyroBluetoothEngine.forceCarAudioMusicMode(ctx, prof.carTargetVolumePercent)
-                }
+                if (cat == BtDeviceCategory.CAR_AUDIO && prof.forceCarMusic) VyroBluetoothEngine.forceCarAudioMusicMode(ctx, prof.carTargetVolumePercent)
                 if (prof.autoPlayOnConnect && !VyroPlayerHost.isPlaying.value) {
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        VyroPlayerHost.smartTogglePlay(ctx)
-                    }, 600L)
+                    Handler(Looper.getMainLooper()).postDelayed({ VyroPlayerHost.smartTogglePlay(ctx) }, 600L)
                 }
             }
         }
@@ -682,70 +534,28 @@ class VyroPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val renderersFactory = VyroRenderersFactory(
-            context = this,
-            dspProcessor = VyroPlayerHost.sharedDspProcessor,
-            preferSoftwareVideo = false
-        )
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-
-        val player = ExoPlayer.Builder(this, renderersFactory)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-
-        val openAppIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
+        val renderersFactory = VyroRenderersFactory(this, VyroPlayerHost.sharedDspProcessor, false)
+        val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        val player = ExoPlayer.Builder(this, renderersFactory).setAudioAttributes(audioAttributes, true).setHandleAudioBecomingNoisy(true).build()
+        val openAppIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         exoPlayer = player
-        mediaSession = MediaSession.Builder(this, player)
-            .setSessionActivity(openAppIntent)
-            .build()
-
+        mediaSession = MediaSession.Builder(this, player).setSessionActivity(openAppIntent).build()
         VyroPlayerHost.attachService(this, player)
 
         runCatching {
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-                addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(btReceiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                registerReceiver(btReceiver, filter)
-            }
+            val filter = IntentFilter().apply { addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(btReceiver, filter, Context.RECEIVER_EXPORTED) else registerReceiver(btReceiver, filter)
         }
-
-        serviceScope.launch {
-            while (isActive) {
-                VyroPlayerHost.tickPlayback()
-                delay(500L)
-            }
-        }
+        serviceScope.launch { while (isActive) { VyroPlayerHost.tickPlayback(); delay(500L) } }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
-    }
-
+    override fun onTaskRemoved(rootIntent: Intent?) { val p = mediaSession?.player; if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf() }
     override fun onDestroy() {
         runCatching { unregisterReceiver(btReceiver) }
-        serviceScope.cancel()
-        VyroPlayerHost.detachService()
-        mediaSession?.run {
-            player.release()
-            release()
-        }
-        mediaSession = null
-        exoPlayer = null
+        serviceScope.cancel(); VyroPlayerHost.detachService()
+        mediaSession?.run { player.release(); release() }
+        mediaSession = null; exoPlayer = null
         super.onDestroy()
     }
 }

@@ -12,7 +12,7 @@ val drawableDir = File(resDir, "drawable").apply { mkdirs() }
 val xmlDir = File(resDir, "xml").apply { mkdirs() }
 val layoutDir = File(resDir, "layout").apply { mkdirs() }
 
-// 1. VYRO 6.0 Adaptive Launcher Icon
+// 1. VYRO 6.0 Adaptive Launcher Icon (matches Showcase Board App Icon)
 File(drawableDir, "ic_vyro_bg.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -36,16 +36,19 @@ File(drawableDir, "ic_vyro_fg.xml").writeText(
         android:viewportWidth="108"
         android:viewportHeight="108">
         <path
-            android:fillColor="#338A5CF6"
+            android:fillColor="#388A5CF6"
             android:pathData="M36,33 Q36,26 42,29.5 L75,49.5 Q81,54 75,58.5 L42,78.5 Q36,82 36,75 Z"/>
         <path
             android:fillColor="#FF8A5CF6"
             android:pathData="M39,36 Q39,30 44.5,33.2 L72,49.8 Q77.5,54 72,58.2 L44.5,74.8 Q39,78 39,72 Z"/>
         <path
-            android:fillColor="#FF7244EC"
+            android:fillColor="#FF6B3EE8"
             android:pathData="M39,54 L72,58.2 L44.5,74.8 Q39,78 39,72 Z"/>
         <path
-            android:strokeColor="#88C6B0FF"
+            android:fillColor="#CC090A0F"
+            android:pathData="M48,45 Q48,42 51,44 L62,51 Q65,54 62,57 L51,64 Q48,66 48,63 Z"/>
+        <path
+            android:strokeColor="#99C4B5FD"
             android:strokeWidth="1.2"
             android:fillColor="#00000000"
             android:pathData="M39.5,36.2 Q39.5,30.6 44.6,33.6 L71.6,50 Q76.8,54 71.6,58 L44.6,74.4 Q39.5,77.4 39.5,71.8 Z"/>
@@ -64,11 +67,11 @@ File(drawableDir, "ic_vyro_launcher.xml").writeText(
         <path android:fillColor="#FF090A0F" android:pathData="M0,0h108v108h-108z"/>
         <path android:fillColor="#FF121024" android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0"/>
         <path
-            android:fillColor="#338A5CF6"
-            android:pathData="M36,33 Q36,26 42,29.5 L75,49.5 Q81,54 75,58.5 L42,78.5 Q36,82 36,75 Z"/>
-        <path
             android:fillColor="#FF8A5CF6"
             android:pathData="M39,36 Q39,30 44.5,33.2 L72,49.8 Q77.5,54 72,58.2 L44.5,74.8 Q39,78 39,72 Z"/>
+        <path
+            android:fillColor="#CC090A0F"
+            android:pathData="M48,45 Q48,42 51,44 L62,51 Q65,54 62,57 L51,64 Q48,66 48,63 Z"/>
     </vector>
     """.trimIndent()
 )
@@ -84,7 +87,6 @@ File(drawableV26Dir, "ic_vyro_launcher.xml").writeText(
     """.trimIndent()
 )
 
-// 2. FileProvider paths for in-app APK updater
 File(xmlDir, "file_paths.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -96,7 +98,6 @@ File(xmlDir, "file_paths.xml").writeText(
     """.trimIndent()
 )
 
-// 3. 14 Glassify Widget Layout (Wide + Square)
 File(layoutDir, "vyro_widget.xml").writeText(
     """
     <?xml version="1.0" encoding="utf-8"?>
@@ -142,8 +143,8 @@ File(layoutDir, "vyro_widget.xml").writeText(
                     android:id="@+id/widget_title_wide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="VYRO 6.0 TITAN"
-                    android:textColor="#FFF7F6FC"
+                    android:text="VYRO 6.0"
+                    android:textColor="#FFFFFFFF"
                     android:textStyle="bold"
                     android:textSize="14sp"
                     android:singleLine="true"
@@ -153,8 +154,8 @@ File(layoutDir, "vyro_widget.xml").writeText(
                     android:id="@+id/widget_artist_wide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="اضغط للتشغيل"
-                    android:textColor="#FFA6A4B5"
+                    android:text="Mohamed Tarek"
+                    android:textColor="#FFA0A3AD"
                     android:textSize="11sp"
                     android:singleLine="true"
                     android:ellipsize="end" />
@@ -207,8 +208,8 @@ File(layoutDir, "vyro_widget.xml").writeText(
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="VYRO 6.0 TITAN"
-                android:textColor="#FFF7F6FC"
+                android:text="VYRO 6.0"
+                android:textColor="#FFFFFFFF"
                 android:textStyle="bold"
                 android:textSize="13sp"
                 android:shadowColor="#CC000000"
@@ -224,7 +225,7 @@ File(layoutDir, "vyro_widget.xml").writeText(
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:text="Mohamed Tarek"
-                android:textColor="#FFA6A4B5"
+                android:textColor="#FFA0A3AD"
                 android:textSize="11sp"
                 android:shadowColor="#CC000000"
                 android:shadowDx="0"
@@ -284,7 +285,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.0.2_TITAN")
+    archivesName.set("VYRO_MUSIC_6.0.3_TITAN")
 }
 
 android {
@@ -295,8 +296,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "6.0.2-TITAN"
+        versionCode = 22
+        versionName = "6.0.3-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")

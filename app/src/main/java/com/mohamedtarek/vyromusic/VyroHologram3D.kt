@@ -54,30 +54,14 @@ private data class Quad3D(val p0: Vec3, val p1: Vec3, val p2: Vec3, val p3: Vec3
 
 object DeviceHoloImageFetcher {
     private val memCache = mutableMapOf<String, Bitmap?>()
-
-    fun invalidate(address: String) {
-        memCache.remove(address)
-    }
+    fun invalidate(address: String) { memCache.remove(address) }
 
     suspend fun fetchDeviceBitmap(context: Context, device: SmartBtDevice): Bitmap? = withContext(Dispatchers.IO) {
         memCache[device.address]?.let { return@withContext it }
-
-        // 1. User gallery photo or cached disk photo
-        VyroBluetoothEngine.loadSavedDevicePhoto(context, device.address)?.let {
-            memCache[device.address] = it
-            return@withContext it
-        }
-
-        // 2. GitHub catalog
+        VyroBluetoothEngine.loadSavedDevicePhoto(context, device.address)?.let { memCache[device.address] = it; return@withContext it }
         VyroBluetoothEngine.fetchGithubCatalogImageUrl(device.name)?.let { url ->
-            downloadBitmap(url)?.let { bmp ->
-                persist(context, device.address, bmp)
-                memCache[device.address] = bmp
-                return@withContext bmp
-            }
+            downloadBitmap(url)?.let { bmp -> persist(context, device.address, bmp); memCache[device.address] = bmp; return@withContext bmp }
         }
-
-        // 3. Free Wikimedia Commons image search
         val query = when (device.category) {
             BtDeviceCategory.AIRPODS -> "Apple AirPods Pro"
             BtDeviceCategory.GALAXY_BUDS -> "Samsung Galaxy Buds"
@@ -87,51 +71,32 @@ object DeviceHoloImageFetcher {
             else -> "${device.name} earbuds"
         }
         searchWikimediaImage(query)?.let { url ->
-            downloadBitmap(url)?.let { bmp ->
-                persist(context, device.address, bmp)
-                memCache[device.address] = bmp
-                return@withContext bmp
-            }
+            downloadBitmap(url)?.let { bmp -> persist(context, device.address, bmp); memCache[device.address] = bmp; return@withContext bmp }
         }
         null
     }
 
     private fun persist(context: Context, address: String, bmp: Bitmap) {
-        runCatching {
-            FileOutputStream(VyroBluetoothEngine.getCustomPhotoFile(context, address)).use {
-                bmp.compress(Bitmap.CompressFormat.PNG, 90, it)
-            }
-        }
+        runCatching { FileOutputStream(VyroBluetoothEngine.getCustomPhotoFile(context, address)).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) } }
     }
 
     private fun searchWikimediaImage(query: String): String? = runCatching {
         val enc = URLEncoder.encode(query, "UTF-8")
         val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$enc&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=512&format=json"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000; readTimeout = 8000
-            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.2 (Android)")
-        }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 7000; readTimeout = 8000; setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.3 (Android)") }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }; conn.disconnect()
         val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return null
         val keys = pages.keys()
         while (keys.hasNext()) {
-            val p = pages.optJSONObject(keys.next()) ?: continue
-            val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
-            val thumb = info.optString("thumburl", "")
+            val thumb = pages.optJSONObject(keys.next())?.optJSONArray("imageinfo")?.optJSONObject(0)?.optString("thumburl", "") ?: ""
             if (thumb.isNotBlank() && !thumb.endsWith(".svg", true)) return thumb
         }
         null
     }.getOrNull()
 
     private fun downloadBitmap(urlStr: String): Bitmap? = runCatching {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000; readTimeout = 9000
-            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.2 (Android)")
-        }
-        val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
-        conn.disconnect()
-        bmp
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply { connectTimeout = 7000; readTimeout = 9000; setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.3 (Android)") }
+        val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }; conn.disconnect(); bmp
     }.getOrNull()
 }
 
@@ -140,6 +105,7 @@ fun DeviceHologram3DStage(
     device: SmartBtDevice,
     airPodsInfo: AirPodsBatteryInfo?,
     accent: Color,
+    isAr: Boolean,
     photoRefreshKey: Int,
     onPickCustomPhoto: () -> Unit,
     onShowInfo: (String, String) -> Unit
@@ -152,82 +118,46 @@ fun DeviceHologram3DStage(
     var showPhotoMode by remember { mutableStateOf(false) }
     var realPhoto by remember(device.address, photoRefreshKey) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(device.address, photoRefreshKey) {
-        realPhoto = DeviceHoloImageFetcher.fetchDeviceBitmap(context, device)
-    }
+    LaunchedEffect(device.address, photoRefreshKey) { realPhoto = DeviceHoloImageFetcher.fetchDeviceBitmap(context, device) }
 
     val inf = rememberInfiniteTransition(label = "holoSpin")
-    val spinAngle by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), AnimRepeatMode.Restart),
-        label = "spin"
-    )
-    val floatY by inf.animateFloat(
-        initialValue = -6f,
-        targetValue = 6f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), AnimRepeatMode.Reverse),
-        label = "floatY"
-    )
-
+    val spinAngle by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(11000, easing = LinearEasing), AnimRepeatMode.Restart), label = "spin")
+    val floatY by inf.animateFloat(-6f, 6f, infiniteRepeatable(tween(2400, easing = LinearEasing), AnimRepeatMode.Reverse), label = "floatY")
     val effectiveYaw = if (autoSpin) (yawDeg + spinAngle) % 360f else yawDeg
 
-    VyroTonalCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 24.dp,
-        containerColor = Color(0xCC111322)
-    ) {
+    VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp, containerColor = VyroColors.Surface) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = VyroColors.Cyan, modifier = Modifier.size(20.dp))
-                    Text("هولوجرام 3D التفاعلي", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(20.dp))
+                    Text(if (isAr) "هولوجرام 3D التفاعلي" else "3D Hologram Stage", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     VyroInfoButton(onClick = {
                         onShowInfo(
-                            "هولوجرام السماعة ثلاثي الأبعاد",
-                            "اسحب بإصبعك يمين وشمال أو فوق وتحت عشان تلف مجسّم جهازك بزاوية 360 درجة. تقدر كمان تبدّل بين المجسّم ثلاثي الأبعاد وبين صورة جهازك الحقيقية أو ترفع صورة سماعتك من المعرض!"
+                            if (isAr) "هولوجرام السماعة 3D" else "Interactive 3D Hologram",
+                            if (isAr) "اسحب بإصبعك لتدوير مجسّم جهازك 360 درجة، افتح واقفل غطاء السماعة، أو بدّل لصورة سماعتك الحقيقية أو اختر صورتها من المعرض."
+                            else "Drag to rotate your device in 360°, open/close earbuds case, or switch to a real photo from catalog or your gallery."
                         )
                     })
                 }
-                Text(device.category.labelAr, color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(device.category.label(isAr), color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
 
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(215.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = 0.22f), Color(0xFF0A0C14))
-                        )
-                    )
+                modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(18.dp))
+                    .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.22f), VyroColors.Background)))
                     .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            autoSpin = false
-                            yawDeg = (yawDeg + dragAmount.x * 0.55f) % 360f
-                            pitchDeg = (pitchDeg - dragAmount.y * 0.4f).coerceIn(-55f, 55f)
+                        detectDragGestures { change, drag ->
+                            change.consume(); autoSpin = false
+                            yawDeg = (yawDeg + drag.x * 0.55f) % 360f
+                            pitchDeg = (pitchDeg - drag.y * 0.4f).coerceIn(-55f, 55f)
                         }
                     },
                 contentAlignment = Alignment.Center
             ) {
                 if (showPhotoMode && realPhoto != null) {
                     Image(
-                        bitmap = realPhoto!!.asImageBitmap(),
-                        contentDescription = device.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .size(165.dp)
-                            .graphicsLayer {
-                                translationY = floatY
-                                rotationY = (effectiveYaw % 360f) * 0.12f
-                            }
-                            .clip(RoundedCornerShape(20.dp))
+                        bitmap = realPhoto!!.asImageBitmap(), contentDescription = device.name, contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(165.dp).graphicsLayer { translationY = floatY; rotationY = (effectiveYaw % 360f) * 0.12f }.clip(RoundedCornerShape(20.dp))
                     )
                 } else {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -236,92 +166,47 @@ fun DeviceHologram3DStage(
                         val yawRad = (effectiveYaw * PI / 180.0).toFloat()
                         val pitchRad = (pitchDeg * PI / 180.0).toFloat()
                         val scale = size.minDimension * 0.34f
-                        val cx = size.width * 0.5f
-                        val cy = size.height * 0.46f + floatY
+                        val cx = size.width * 0.5f; val cy = size.height * 0.46f + floatY
 
                         fun transform(v: Vec3): Vec3 {
-                            val x1 = v.x * cos(yawRad) - v.z * sin(yawRad)
-                            val z1 = v.x * sin(yawRad) + v.z * cos(yawRad)
-                            val y2 = v.y * cos(pitchRad) - z1 * sin(pitchRad)
-                            val z2 = v.y * sin(pitchRad) + z1 * cos(pitchRad)
-                            return Vec3(x1, y2, z2)
+                            val x1 = v.x * cos(yawRad) - v.z * sin(yawRad); val z1 = v.x * sin(yawRad) + v.z * cos(yawRad)
+                            return Vec3(x1, v.y * cos(pitchRad) - z1 * sin(pitchRad), v.y * sin(pitchRad) + z1 * cos(pitchRad))
                         }
-
                         fun project(v: Vec3): Offset {
                             val persp = 3.2f / (3.2f - v.z * 0.65f).coerceAtLeast(1.1f)
                             return Offset(cx + v.x * scale * persp, cy - v.y * scale * persp)
                         }
-
-                        val sorted = quads.map { q ->
-                            val t0 = transform(q.p0); val t1 = transform(q.p1)
-                            val t2 = transform(q.p2); val t3 = transform(q.p3)
-                            val avgZ = (t0.z + t1.z + t2.z + t3.z) * 0.25f
-                            Triple(listOf(project(t0), project(t1), project(t2), project(t3)), q, avgZ)
-                        }.sortedBy { it.third }
-
-                        sorted.forEach { (pts, q, _) ->
-                            val path = Path().apply {
-                                moveTo(pts[0].x, pts[0].y)
-                                lineTo(pts[1].x, pts[1].y)
-                                lineTo(pts[2].x, pts[2].y)
-                                lineTo(pts[3].x, pts[3].y)
-                                close()
-                            }
-                            drawPath(path, color = q.fill)
-                            drawPath(path, color = q.stroke, style = Stroke(width = 1.6f))
+                        quads.map { q ->
+                            val t0 = transform(q.p0); val t1 = transform(q.p1); val t2 = transform(q.p2); val t3 = transform(q.p3)
+                            Triple(listOf(project(t0), project(t1), project(t2), project(t3)), q, (t0.z + t1.z + t2.z + t3.z) * 0.25f)
+                        }.sortedBy { it.third }.forEach { (pts, q, _) ->
+                            val path = Path().apply { moveTo(pts[0].x, pts[0].y); lineTo(pts[1].x, pts[1].y); lineTo(pts[2].x, pts[2].y); lineTo(pts[3].x, pts[3].y); close() }
+                            drawPath(path, color = q.fill); drawPath(path, color = q.stroke, style = Stroke(width = 1.6f))
                         }
                     }
                 }
 
-                // Battery overlay badge if available
+                // STRICT REAL BATTERY ONLY (never displays fake 100%!)
                 val batText = airPodsInfo?.let {
-                    "L ${if (it.leftPercent >= 0) "${it.leftPercent}%" else "--"} • R ${if (it.rightPercent >= 0) "${it.rightPercent}%" else "--"} • علبة ${if (it.casePercent >= 0) "${it.casePercent}%" else "--"}"
-                } ?: if (device.batteryLevel in 0..100) "البطارية: ${device.batteryLevel}%" else null
+                    "L ${if (it.leftPercent >= 0) "${it.leftPercent}%" else "--"} • R ${if (it.rightPercent >= 0) "${it.rightPercent}%" else "--"} • Case ${if (it.casePercent >= 0) "${it.casePercent}%" else "--"}"
+                } ?: if (device.isConnected && device.batteryLevel in 0..100) "${if (isAr) "البطارية:" else "Battery:"} ${device.batteryLevel}%" else null
 
                 if (batText != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xBB090A0F))
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC090A0F)).padding(horizontal = 12.dp, vertical = 4.dp)) {
                         Text(batText, color = VyroColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // Stage quick controls
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HoloChip(
-                    label = if (autoSpin) "دوران تلقائي" else "دوران يدوي",
-                    active = autoSpin,
-                    modifier = Modifier.weight(1f),
-                    onClick = { autoSpin = !autoSpin }
-                )
+                HoloChip(if (autoSpin) (if (isAr) "دوران تلقائي" else "Auto Spin") else (if (isAr) "دوران يدوي" else "Manual"), autoSpin, Modifier.weight(1f)) { autoSpin = !autoSpin }
                 if (device.category in listOf(BtDeviceCategory.AIRPODS, BtDeviceCategory.SOUNDCORE, BtDeviceCategory.GALAXY_BUDS, BtDeviceCategory.SMART_EARBUDS)) {
-                    HoloChip(
-                        label = if (lidOpen) "غلق العلبة" else "فتح العلبة",
-                        active = lidOpen,
-                        modifier = Modifier.weight(1f),
-                        onClick = { lidOpen = !lidOpen }
-                    )
+                    HoloChip(if (lidOpen) (if (isAr) "غلق العلبة" else "Close Case") else (if (isAr) "فتح العلبة" else "Open Case"), lidOpen, Modifier.weight(1f)) { lidOpen = !lidOpen }
                 }
-                HoloChip(
-                    label = if (showPhotoMode) "مجسّم 3D" else "صورة حقيقية",
-                    active = showPhotoMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        if (realPhoto != null) showPhotoMode = !showPhotoMode
-                        else onPickCustomPhoto()
-                    }
-                )
-                HoloChip(
-                    label = "صورة",
-                    active = false,
-                    onClick = onPickCustomPhoto
-                )
+                HoloChip(if (showPhotoMode) "3D" else (if (isAr) "صورة" else "Photo"), showPhotoMode, Modifier.weight(0.9f)) {
+                    if (realPhoto != null) showPhotoMode = !showPhotoMode else onPickCustomPhoto()
+                }
+                HoloChip("+", false) { onPickCustomPhoto() }
             }
         }
     }
@@ -330,24 +215,17 @@ fun DeviceHologram3DStage(
 @Composable
 private fun HoloChip(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) VyroColors.Primary.copy(alpha = 0.28f) else Color(0x1CFFFFFF))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+        modifier = modifier.clip(RoundedCornerShape(12.dp)).background(if (active) VyroColors.Primary.copy(alpha = 0.28f) else VyroColors.Surface2)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = if (active) VyroColors.PrimarySoft else VyroColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
+    ) { Text(label, color = if (active) VyroColors.PrimarySoft else VyroColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
 }
 
 private fun DrawScope.drawHologramBase(accent: Color) {
-    val cx = size.width * 0.5f
-    val by = size.height * 0.84f
+    val cx = size.width * 0.5f; val by = size.height * 0.84f
     drawOval(
         brush = Brush.radialGradient(listOf(accent.copy(alpha = 0.35f), Color.Transparent), center = Offset(cx, by), radius = size.width * 0.34f),
-        topLeft = Offset(cx - size.width * 0.32f, by - 22f),
-        size = androidx.compose.ui.geometry.Size(size.width * 0.64f, 44f)
+        topLeft = Offset(cx - size.width * 0.32f, by - 22f), size = androidx.compose.ui.geometry.Size(size.width * 0.64f, 44f)
     )
 }
 
@@ -367,19 +245,16 @@ private fun addBox(out: MutableList<Quad3D>, cx: Float, cy: Float, cz: Float, sx
 
 private fun build3DModelForCategory(category: BtDeviceCategory, lidOpen: Boolean, accent: Color): List<Quad3D> {
     val out = mutableListOf<Quad3D>()
-    val bodyFill = accent.copy(alpha = 0.24f)
-    val bodyStroke = accent.copy(alpha = 0.85f)
-    val budFill = Color(0x5538BDF8)
-    val budStroke = Color(0xFF7DD3FC)
-
+    val bodyFill = accent.copy(alpha = 0.24f); val bodyStroke = accent.copy(alpha = 0.88f)
+    val budFill = Color(0x5500D4FF); val budStroke = Color(0xFF7DD3FC)
     when (category) {
         BtDeviceCategory.CAR_AUDIO -> {
             addBox(out, 0f, -0.15f, 0f, 1.55f, 0.36f, 0.78f, bodyFill, bodyStroke)
             addBox(out, 0.05f, 0.16f, 0f, 0.86f, 0.28f, 0.68f, budFill, budStroke)
-            addBox(out, -0.50f, -0.34f, 0.36f, 0.26f, 0.26f, 0.12f, Color(0x88141521), bodyStroke)
-            addBox(out, 0.50f, -0.34f, 0.36f, 0.26f, 0.26f, 0.12f, Color(0x88141521), bodyStroke)
-            addBox(out, -0.50f, -0.34f, -0.36f, 0.26f, 0.26f, 0.12f, Color(0x88141521), bodyStroke)
-            addBox(out, 0.50f, -0.34f, -0.36f, 0.26f, 0.26f, 0.12f, Color(0x88141521), bodyStroke)
+            addBox(out, -0.50f, -0.34f, 0.36f, 0.26f, 0.26f, 0.12f, Color(0x8813151C), bodyStroke)
+            addBox(out, 0.50f, -0.34f, 0.36f, 0.26f, 0.26f, 0.12f, Color(0x8813151C), bodyStroke)
+            addBox(out, -0.50f, -0.34f, -0.36f, 0.26f, 0.26f, 0.12f, Color(0x8813151C), bodyStroke)
+            addBox(out, 0.50f, -0.34f, -0.36f, 0.26f, 0.26f, 0.12f, Color(0x8813151C), bodyStroke)
         }
         BtDeviceCategory.HEADPHONES -> {
             addBox(out, -0.62f, -0.18f, 0f, 0.28f, 0.56f, 0.42f, budFill, budStroke)
@@ -394,14 +269,11 @@ private fun build3DModelForCategory(category: BtDeviceCategory, lidOpen: Boolean
             addBox(out, 0.40f, 0f, 0.30f, 0.38f, 0.38f, 0.06f, budFill, budStroke)
         }
         else -> {
-            // Earbuds charging case + twin floating earbuds when open
             addBox(out, 0f, -0.22f, 0f, 1.05f, 0.72f, 0.46f, bodyFill, bodyStroke)
             if (lidOpen) {
                 addBox(out, 0f, 0.46f, -0.32f, 1.05f, 0.34f, 0.22f, bodyFill, bodyStroke)
-                // Left earbud
                 addBox(out, -0.26f, 0.36f, 0.02f, 0.22f, 0.22f, 0.22f, budFill, budStroke)
                 addBox(out, -0.26f, 0.08f, 0.02f, 0.09f, 0.36f, 0.09f, budFill, budStroke)
-                // Right earbud
                 addBox(out, 0.26f, 0.36f, 0.02f, 0.22f, 0.22f, 0.22f, budFill, budStroke)
                 addBox(out, 0.26f, 0.08f, 0.02f, 0.09f, 0.36f, 0.09f, budFill, budStroke)
             } else {

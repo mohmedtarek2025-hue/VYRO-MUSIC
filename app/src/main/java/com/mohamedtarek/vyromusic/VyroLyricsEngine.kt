@@ -63,18 +63,8 @@ import java.net.URLEncoder
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
-data class LyricLine(
-    val timeMs: Long,
-    val endTimeMs: Long,
-    val text: String
-)
-
-data class LyricsData(
-    val synced: List<LyricLine>,
-    val plain: String,
-    val rawLrc: String,
-    val source: String
-)
+data class LyricLine(val timeMs: Long, val endTimeMs: Long, val text: String)
+data class LyricsData(val synced: List<LyricLine>, val plain: String, val rawLrc: String, val source: String)
 
 object VyroLyricsEngine {
     private val lrcRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
@@ -88,10 +78,7 @@ object VyroLyricsEngine {
             .replace(Regex("\\([^)]*(official|video|audio|lyrics|hd|4k|hq|mv|clip|remix|bass|slowed|reverb|رسمي|حصريا|كليب|فيديو|كلمات)[^)]*\\)", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("\\[[^]]*\\]"), " ")
             .replace(Regex("\\b(320kbps|128kbps|mp3|feat\\.?|ft\\.?|prod\\.?)\\b", RegexOption.IGNORE_CASE), " ")
-            .replace("_", " ")
-            .replace("|", " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+            .replace("_", " ").replace("|", " ").replace(Regex("\\s+"), " ").trim()
     }
 
     fun parseLrc(rawLrc: String, totalDurationMs: Long): List<LyricLine> {
@@ -121,21 +108,17 @@ object VyroLyricsEngine {
         if (sorted.isEmpty()) return emptyList()
         return sorted.mapIndexed { idx, (timeMs, text) ->
             val nextTime = if (idx < sorted.lastIndex) sorted[idx + 1].first else maxOf(totalDurationMs, timeMs + 4500L)
-            val endMs = nextTime.coerceAtLeast(timeMs + 900L)
-            LyricLine(timeMs = timeMs, endTimeMs = endMs, text = text)
+            LyricLine(timeMs = timeMs, endTimeMs = nextTime.coerceAtLeast(timeMs + 900L), text = text)
         }
     }
 
-    fun hasVocalElongation(text: String): Boolean {
-        return Regex("([اويىآaeiuyo])\\1{2,}", RegexOption.IGNORE_CASE).containsMatchIn(text) || text.contains("ـ")
-    }
+    fun hasVocalElongation(text: String): Boolean =
+        Regex("([اويىآaeiuyo])\\1{2,}", RegexOption.IGNORE_CASE).containsMatchIn(text) || text.contains("ـ")
 
     fun readSidecarLyrics(filePath: String?): String? {
         if (filePath.isNullOrBlank()) return null
         return runCatching {
-            val f = File(filePath)
-            val parent = f.parentFile ?: return null
-            val base = f.nameWithoutExtension
+            val f = File(filePath); val parent = f.parentFile ?: return null; val base = f.nameWithoutExtension
             val target = listOf(File(parent, "$base.lrc"), File(parent, "$base.txt")).firstOrNull { it.exists() } ?: return null
             target.readText().trim()
         }.getOrNull()
@@ -144,12 +127,10 @@ object VyroLyricsEngine {
     fun loadCachedLyrics(prefs: SharedPreferences, track: AudioTrack): LyricsData? {
         val rawLrc = VyroSafePrefs.getString(prefs, "lyrics_lrc_${track.id}", "")
         val plain = VyroSafePrefs.getString(prefs, "lyrics_${track.id}", "")
-        val src = VyroSafePrefs.getString(prefs, "lyrics_src_${track.id}", "محفوظة")
+        val src = VyroSafePrefs.getString(prefs, "lyrics_src_${track.id}", "Saved")
         if (rawLrc.isNotBlank()) {
             val parsed = parseLrc(rawLrc, track.durationMs)
-            if (parsed.isNotEmpty()) {
-                return LyricsData(parsed, plain.ifBlank { parsed.joinToString("\n") { it.text } }, rawLrc, src)
-            }
+            if (parsed.isNotEmpty()) return LyricsData(parsed, plain.ifBlank { parsed.joinToString("\n") { it.text } }, rawLrc, src)
         }
         if (plain.isNotBlank()) {
             val parsed = parseLrc(plain, track.durationMs)
@@ -158,67 +139,40 @@ object VyroLyricsEngine {
         val sidecar = readSidecarLyrics(track.filePath)
         if (!sidecar.isNullOrBlank()) {
             val parsed = parseLrc(sidecar, track.durationMs)
-            val cleanPlain = sidecar.replace(lrcRegex, "").trim()
-            return LyricsData(parsed, cleanPlain, if (parsed.isNotEmpty()) sidecar else "", "ملف محلي")
+            return LyricsData(parsed, sidecar.replace(lrcRegex, "").trim(), if (parsed.isNotEmpty()) sidecar else "", "Local File")
         }
         return null
     }
 
     fun saveLyrics(prefs: SharedPreferences, trackId: Long, rawLrc: String, plain: String, source: String) {
-        prefs.edit()
-            .putString("lyrics_lrc_$trackId", rawLrc)
-            .putString("lyrics_$trackId", plain)
-            .putString("lyrics_src_$trackId", source)
-            .apply()
+        prefs.edit().putString("lyrics_lrc_$trackId", rawLrc).putString("lyrics_$trackId", plain).putString("lyrics_src_$trackId", source).apply()
     }
 
-    fun getOffsetMs(prefs: SharedPreferences, trackId: Long): Long =
-        VyroSafePrefs.getLong(prefs, "lyrics_offset_$trackId", 0L)
+    fun getOffsetMs(prefs: SharedPreferences, trackId: Long): Long = VyroSafePrefs.getLong(prefs, "lyrics_offset_$trackId", 0L)
+    fun saveOffsetMs(prefs: SharedPreferences, trackId: Long, offsetMs: Long) { prefs.edit().putLong("lyrics_offset_$trackId", offsetMs).apply() }
 
-    fun saveOffsetMs(prefs: SharedPreferences, trackId: Long, offsetMs: Long) {
-        prefs.edit().putLong("lyrics_offset_$trackId", offsetMs).apply()
-    }
-
-    suspend fun fetchOnlineLyrics(
-        track: AudioTrack,
-        prefs: SharedPreferences,
-        forceRefresh: Boolean = false
-    ): LyricsData? = withContext(Dispatchers.IO) {
-        if (!forceRefresh) {
-            loadCachedLyrics(prefs, track)?.let { return@withContext it }
-        }
+    suspend fun fetchOnlineLyrics(track: AudioTrack, prefs: SharedPreferences, forceRefresh: Boolean = false): LyricsData? = withContext(Dispatchers.IO) {
+        if (!forceRefresh) loadCachedLyrics(prefs, track)?.let { return@withContext it }
         val cleanTitle = cleanTrackQuery(track.title)
-        val rawArtist = track.artist.takeUnless {
-            it.equals("<unknown>", true) || it.equals("unknown", true) || it.contains("غير معروف")
-        }.orEmpty()
+        val rawArtist = track.artist.takeUnless { it.equals("<unknown>", true) || it.equals("unknown", true) || it.contains("Unknown", true) }.orEmpty()
         val cleanArtist = cleanTrackQuery(rawArtist)
         val durSec = (track.durationMs / 1000L).coerceAtLeast(0L)
 
-        // 1. Exact LRCLIB match
         if (cleanTitle.isNotBlank() && cleanArtist.isNotBlank()) {
-            val exactUrl = "https://lrclib.net/api/get?track_name=${enc(cleanTitle)}&artist_name=${enc(cleanArtist)}" +
-                if (durSec > 0L) "&duration=$durSec" else ""
+            val exactUrl = "https://lrclib.net/api/get?track_name=${enc(cleanTitle)}&artist_name=${enc(cleanArtist)}" + if (durSec > 0L) "&duration=$durSec" else ""
             httpGetJson(exactUrl)?.let { body ->
                 runCatching { JSONObject(body) }.getOrNull()?.let { obj ->
-                    parseSingleLrcLibObj(obj, track)?.let { res ->
-                        saveLyrics(prefs, track.id, res.rawLrc, res.plain, res.source)
-                        return@withContext res
-                    }
+                    parseSingleLrcLibObj(obj, track)?.let { res -> saveLyrics(prefs, track.id, res.rawLrc, res.plain, res.source); return@withContext res }
                 }
             }
         }
 
-        // 2. Smart LRCLIB search fallback
         val queries = buildList {
             if (cleanArtist.isNotBlank() && cleanTitle.isNotBlank()) add("$cleanArtist $cleanTitle")
             if (cleanTitle.isNotBlank()) add(cleanTitle)
             if (cleanTitle.contains(" - ")) {
                 val parts = cleanTitle.split(" - ").map { it.trim() }.filter { it.isNotBlank() }
-                if (parts.size >= 2) {
-                    add("${parts[1]} ${parts[0]}")
-                    add(parts[1])
-                    add(parts[0])
-                }
+                if (parts.size >= 2) { add("${parts[1]} ${parts[0]}"); add(parts[1]); add(parts[0]) }
             }
         }.distinct()
 
@@ -226,32 +180,20 @@ object VyroLyricsEngine {
             val body = httpGetJson("https://lrclib.net/api/search?q=${enc(q)}") ?: continue
             val best = runCatching {
                 val arr = JSONArray(body)
-                var bestSynced: JSONObject? = null
-                var bestDiff = Long.MAX_VALUE
-                var bestPlain: JSONObject? = null
+                var bestSynced: JSONObject? = null; var bestDiff = Long.MAX_VALUE; var bestPlain: JSONObject? = null
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val synced = o.optString("syncedLyrics", "").trim()
                     val plain = o.optString("plainLyrics", "").trim()
                     val d = o.optLong("duration", 0L)
                     val diff = if (d > 0L && durSec > 0L) abs(d - durSec) else 999L
-                    if (synced.isNotBlank() && synced != "null") {
-                        if (diff < bestDiff) {
-                            bestDiff = diff
-                            bestSynced = o
-                        }
-                    } else if (plain.isNotBlank() && plain != "null" && bestPlain == null) {
-                        bestPlain = o
-                    }
+                    if (synced.isNotBlank() && synced != "null") { if (diff < bestDiff) { bestDiff = diff; bestSynced = o } }
+                    else if (plain.isNotBlank() && plain != "null" && bestPlain == null) bestPlain = o
                 }
                 bestSynced ?: bestPlain
             }.getOrNull()
-
             if (best != null) {
-                parseSingleLrcLibObj(best, track)?.let { res ->
-                    saveLyrics(prefs, track.id, res.rawLrc, res.plain, res.source)
-                    return@withContext res
-                }
+                parseSingleLrcLibObj(best, track)?.let { res -> saveLyrics(prefs, track.id, res.rawLrc, res.plain, res.source); return@withContext res }
             }
         }
         null
@@ -262,32 +204,20 @@ object VyroLyricsEngine {
         val plainRaw = obj.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
         if (syncedRaw.isBlank() && plainRaw.isBlank()) return null
         val parsed = parseLrc(syncedRaw, track.durationMs)
-        val finalPlain = plainRaw.ifBlank { parsed.joinToString("\n") { it.text } }
-        return LyricsData(
-            synced = parsed,
-            plain = finalPlain,
-            rawLrc = syncedRaw,
-            source = if (parsed.isNotEmpty()) "LRCLIB متزامنة" else "LRCLIB نصية"
-        )
+        return LyricsData(parsed, plainRaw.ifBlank { parsed.joinToString("\n") { it.text } }, syncedRaw, if (parsed.isNotEmpty()) "LRCLIB Synced" else "LRCLIB")
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun httpGetJson(urlStr: String): String? = runCatching {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 9000
-            readTimeout = 10000
-            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.2 (Android)")
+            connectTimeout = 9000; readTimeout = 10000
+            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.3 (Android)")
             setRequestProperty("Accept", "application/json")
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            conn.disconnect()
-            return null
-        }
+        if (conn.responseCode !in 200..299) { conn.disconnect(); return null }
         val res = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
-        res
+        conn.disconnect(); res
     }.getOrNull()
 }
 
@@ -296,6 +226,7 @@ fun DynamicSyncedLyricsOverlay(
     track: AudioTrack,
     positionMs: Long,
     accent: Color,
+    isAr: Boolean,
     onSeekTo: (Long) -> Unit,
     onShowInfo: (String, String) -> Unit,
     onClose: () -> Unit
@@ -311,9 +242,7 @@ fun DynamicSyncedLyricsOverlay(
     var isEditing by remember(track.id) { mutableStateOf(false) }
     var editDraft by remember(track.id) { mutableStateOf("") }
 
-    BackHandler(enabled = true) {
-        if (isEditing) isEditing = false else onClose()
-    }
+    BackHandler(enabled = true) { if (isEditing) isEditing = false else onClose() }
 
     fun loadLyrics(force: Boolean) {
         scope.launch {
@@ -325,191 +254,96 @@ fun DynamicSyncedLyricsOverlay(
         }
     }
 
-    LaunchedEffect(track.id) {
-        loadLyrics(force = false)
-    }
+    LaunchedEffect(track.id) { loadLyrics(force = false) }
 
     val effectivePos = (positionMs + offsetMs).coerceAtLeast(0L)
     val syncedLines = lyrics?.synced.orEmpty()
     val currentIdx = remember(effectivePos, syncedLines) {
         if (syncedLines.isEmpty()) -1
-        else {
-            var active = -1
-            for (i in syncedLines.indices) {
-                if (effectivePos >= syncedLines[i].timeMs) active = i else break
-            }
-            active
-        }
+        else { var active = -1; for (i in syncedLines.indices) { if (effectivePos >= syncedLines[i].timeMs) active = i else break }; active }
     }
 
-    LaunchedEffect(currentIdx) {
-        if (currentIdx >= 0 && syncedLines.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem((currentIdx - 2).coerceAtLeast(0)) }
-        }
-    }
+    LaunchedEffect(currentIdx) { if (currentIdx >= 0 && syncedLines.isNotEmpty()) runCatching { listState.animateScrollToItem((currentIdx - 2).coerceAtLeast(0)) } }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(VyroColors.Oled)
-            .background(
-                Brush.verticalGradient(
-                    listOf(accent.copy(alpha = 0.34f), Color(0xFF0C0D16), Color(0xFF07080D))
-                )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
+        modifier = Modifier.fillMaxSize().background(VyroColors.Background)
+            .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.36f), Color(0xFF0C0D16), VyroColors.Background)))
+            .statusBarsPadding().navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "إغلاق", tint = Color.White, modifier = Modifier.size(30.dp))
-                }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(30.dp)) }
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(track.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(lyrics?.source ?: "كلمات متزامنة LRCLIB", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                    Text(lyrics?.source ?: "LRCLIB Karaoke", color = VyroColors.TextSecondary, fontSize = 11.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     VyroInfoButton(onClick = {
                         onShowInfo(
-                            "كلمات الأغاني المتزامنة (كاريوكي)",
-                            "التطبيق بيجيب كلمات الأغنية أوتوماتيك ومجاناً من مكتبة LRCLIB ويمشّيها سطر بسطر مع صوت المغني. تقدر تدوس على أي سطر عشان الأغنية تنط ليه، أو تظبط التأخير (+/- 0.5 ثانية) لو سابقة أو متأخرة، وكمان تقدر تكتب أو تعدل الكلمات بنفسك."
+                            if (isAr) "الكلمات المتزامنة (كاريوكي)" else "Synced Karaoke Lyrics",
+                            if (isAr) "يجلب الكلمات المتزامنة تلقائياً ومجاناً من LRCLIB ويمشّيها سطر بسطر مع صوت المغني. اضغط أي سطر للانتقال إليه أو اضبط التزامن (-0.5ث / +0.5ث) أو عدّل الكلمات يدوياً."
+                            else "Automatically fetches free synced LRC lyrics from LRCLIB. Tap any line to seek, adjust timing offset, or edit lyrics manually."
                         )
                     })
-                    IconButton(onClick = { loadLyrics(force = true) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "تحديث الكلمات", tint = VyroColors.PrimarySoft)
-                    }
-                    IconButton(onClick = { isEditing = !isEditing }) {
-                        Icon(if (isEditing) Icons.Rounded.Close else Icons.Rounded.Edit, contentDescription = "تعديل", tint = Color.White)
-                    }
+                    IconButton(onClick = { loadLyrics(force = true) }) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = VyroColors.PrimarySoft) }
+                    IconButton(onClick = { isEditing = !isEditing }) { Icon(if (isEditing) Icons.Rounded.Close else Icons.Rounded.Edit, contentDescription = "Edit", tint = Color.White) }
                 }
             }
 
             if (syncedLines.isNotEmpty() && !isEditing) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SyncChip("-0.5ث", accent) {
-                        offsetMs -= 500L
-                        VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs)
-                    }
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    SyncChip("-0.5s", accent) { offsetMs -= 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
                     Spacer(Modifier.width(8.dp))
-                    SyncChip("تزامن: ${offsetMs / 1000.0}ث", Color.White) {
-                        offsetMs = 0L
-                        VyroLyricsEngine.saveOffsetMs(prefs, track.id, 0L)
-                    }
+                    SyncChip("${offsetMs / 1000.0}s", Color.White) { offsetMs = 0L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, 0L) }
                     Spacer(Modifier.width(8.dp))
-                    SyncChip("+0.5ث", accent) {
-                        offsetMs += 500L
-                        VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs)
-                    }
+                    SyncChip("+0.5s", accent) { offsetMs += 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
                 }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    isLoading -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = accent)
-                            Text("جاري البحث عن الكلمات المتزامنة...", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                    isLoading -> Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(color = accent)
+                        Text(if (isAr) "جاري تحميل الكلمات المتزامنة..." else "Loading synced lyrics...", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                    }
+                    isEditing -> Column(modifier = Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = editDraft, onValueChange = { editDraft = it }, modifier = Modifier.weight(1f).fillMaxWidth(),
+                            placeholder = { Text(if (isAr) "الصق الكلمات أو LRC هنا..." else "Paste lyrics or LRC here...") }
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = editDraft.trim()
+                                val parsed = VyroLyricsEngine.parseLrc(trimmed, track.durationMs)
+                                val rawLrc = if (parsed.isNotEmpty()) trimmed else ""
+                                val plain = trimmed.replace(Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]"), "").trim()
+                                VyroLyricsEngine.saveLyrics(prefs, track.id, rawLrc, plain, "Manual")
+                                lyrics = LyricsData(parsed, plain, rawLrc, "Manual")
+                                isEditing = false
+                                Toast.makeText(context, if (isAr) "تم حفظ الكلمات" else "Lyrics saved", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
+                        ) { Text(if (isAr) "حفظ الكلمات" else "Save Lyrics", color = Color.White, fontWeight = FontWeight.Bold) }
+                    }
+                    syncedLines.isNotEmpty() -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        itemsIndexed(syncedLines) { idx, line ->
+                            val isCurrent = idx == currentIdx
+                            val dur = (line.endTimeMs - line.timeMs).coerceAtLeast(600L)
+                            val progress = if (isCurrent) ((effectivePos - line.timeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f) else if (idx < currentIdx) 1f else 0f
+                            KaraokeLineRow(line, isCurrent, idx < currentIdx, progress, accent) { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
                         }
                     }
-
-                    isEditing -> {
-                        Column(modifier = Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = editDraft,
-                                onValueChange = { editDraft = it },
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                placeholder = { Text("الصق الكلمات العادية أو بصيغة LRC مثل [00:15.20] ...") }
-                            )
-                            Button(
-                                onClick = {
-                                    val trimmed = editDraft.trim()
-                                    val parsed = VyroLyricsEngine.parseLrc(trimmed, track.durationMs)
-                                    val rawLrc = if (parsed.isNotEmpty()) trimmed else ""
-                                    val plain = trimmed.replace(Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]"), "").trim()
-                                    VyroLyricsEngine.saveLyrics(prefs, track.id, rawLrc, plain, "تعديل يدوي")
-                                    lyrics = LyricsData(parsed, plain, rawLrc, "تعديل يدوي")
-                                    isEditing = false
-                                    Toast.makeText(context, "تم حفظ الكلمات", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                            ) {
-                                Text("حفظ الكلمات", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
+                    !lyrics?.plain.isNullOrBlank() -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        itemsIndexed(lyrics!!.plain.lines()) { _, l ->
+                            Text(l, color = Color.White, fontSize = 18.sp, lineHeight = 28.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                         }
                     }
-
-                    syncedLines.isNotEmpty() -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(vertical = 48.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(syncedLines) { idx, line ->
-                                val isCurrent = idx == currentIdx
-                                val dur = (line.endTimeMs - line.timeMs).coerceAtLeast(600L)
-                                val progress = if (isCurrent) ((effectivePos - line.timeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f) else if (idx < currentIdx) 1f else 0f
-                                KaraokeLineRow(
-                                    line = line,
-                                    isCurrent = isCurrent,
-                                    isPast = idx < currentIdx,
-                                    progress = progress,
-                                    accent = accent,
-                                    onClick = { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
-                                )
-                            }
-                        }
-                    }
-
-                    !lyrics?.plain.isNullOrBlank() -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(vertical = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(lyrics!!.plain.lines()) { _, l ->
-                                Text(
-                                    text = l,
-                                    color = VyroColors.TextPrimary,
-                                    fontSize = 18.sp,
-                                    lineHeight = 28.sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = VyroColors.TextSecondary, modifier = Modifier.size(48.dp))
-                            Text("لم يتم العثور على كلمات تلقائية لهذه الأغنية.", color = VyroColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
-                            Button(
-                                onClick = { isEditing = true },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                            ) {
-                                Text("إضافة الكلمات يدوياً", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
+                    else -> Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = VyroColors.TextSecondary, modifier = Modifier.size(48.dp))
+                        Text(if (isAr) "لم يتم العثور على كلمات تلقائية." else "No lyrics found automatically.", color = VyroColors.TextSecondary, fontSize = 14.sp)
+                        Button(onClick = { isEditing = true }, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)) {
+                            Text(if (isAr) "إضافة الكلمات يدوياً" else "Add Lyrics Manually", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -519,62 +353,31 @@ fun DynamicSyncedLyricsOverlay(
 }
 
 @Composable
-private fun KaraokeLineRow(
-    line: LyricLine,
-    isCurrent: Boolean,
-    isPast: Boolean,
-    progress: Float,
-    accent: Color,
-    onClick: () -> Unit
-) {
+private fun KaraokeLineRow(line: LyricLine, isCurrent: Boolean, isPast: Boolean, progress: Float, accent: Color, onClick: () -> Unit) {
     val isRtlLine = VyroLyricsEngine.isArabicText(line.text)
     val elongated = isCurrent && VyroLyricsEngine.hasVocalElongation(line.text)
     val inf = rememberInfiniteTransition(label = "stretch")
-    val stretch by inf.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (elongated) 1.045f else 1.0f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), AnimRepeatMode.Reverse),
-        label = "stretchVal"
-    )
-
+    val stretch by inf.animateFloat(1.0f, if (elongated) 1.045f else 1.0f, infiniteRepeatable(tween(900, easing = LinearEasing), AnimRepeatMode.Reverse), label = "stretchVal")
     val splitIdx = (line.text.length * progress).toInt().coerceIn(0, line.text.length)
     val annotated = buildAnnotatedString {
         if (isCurrent) {
-            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) {
-                append(line.text.substring(0, splitIdx))
-            }
-            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f), fontWeight = FontWeight.Bold)) {
-                append(line.text.substring(splitIdx))
-            }
+            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.ExtraBold)) { append(line.text.substring(0, splitIdx)) }
+            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f), fontWeight = FontWeight.Bold)) { append(line.text.substring(splitIdx)) }
         } else {
-            withStyle(SpanStyle(color = Color.White.copy(alpha = if (isPast) 0.38f else 0.55f), fontWeight = FontWeight.Medium)) {
-                append(line.text)
-            }
+            withStyle(SpanStyle(color = Color.White.copy(alpha = if (isPast) 0.38f else 0.55f), fontWeight = FontWeight.Medium)) { append(line.text) }
         }
     }
-
     CompositionLocalProvider(LocalLayoutDirection provides if (isRtlLine) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                 .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = if (isCurrent) 12.dp else 6.dp),
+                .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = if (isCurrent) 12.dp else 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = annotated,
-                fontSize = if (isCurrent) 22.sp else 16.sp,
-                lineHeight = if (isCurrent) 32.sp else 24.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = stretch }
-            )
+            Text(annotated, fontSize = if (isCurrent) 22.sp else 16.sp, lineHeight = if (isCurrent) 32.sp else 24.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = stretch })
             if (isCurrent) {
                 Spacer(Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier.fillMaxWidth(0.5f).height(3.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.16f))
-                ) {
+                Box(modifier = Modifier.fillMaxWidth(0.5f).height(3.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.16f))) {
                     Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(accent))
                 }
             }
@@ -584,33 +387,16 @@ private fun KaraokeLineRow(
 
 @Composable
 private fun SyncChip(label: String, color: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(color.copy(alpha = 0.16f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    ) {
+    Box(modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.16f)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp)) {
         Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
 
-// ============================================================
-// RINGTONE & AUDIO CUTTER (RESTORED + DIRECT SET AS PHONE RINGTONE!)
-// ============================================================
-data class CutResult(
-    val displayPath: String,
-    val contentUri: Uri?
-)
+// ---- Ringtone & Audio Cutter ----
+data class CutResult(val displayPath: String, val contentUri: Uri?)
 
 object VyroAudioCutter {
-    suspend fun cutAudioSegment(
-        context: Context,
-        track: AudioTrack,
-        startMs: Long,
-        endMs: Long,
-        asRingtone: Boolean
-    ): CutResult? = withContext(Dispatchers.IO) {
+    suspend fun cutAudioSegment(context: Context, track: AudioTrack, startMs: Long, endMs: Long, asRingtone: Boolean): CutResult? = withContext(Dispatchers.IO) {
         val safeStartUs = startMs.coerceAtLeast(0L) * 1000L
         val safeEndUs = endMs.coerceAtLeast(startMs + 1000L) * 1000L
         val cleanName = track.title.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF\\s_-]"), "").trim().ifBlank { "VYRO_Cut" }
@@ -618,20 +404,14 @@ object VyroAudioCutter {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, Uri.parse(track.uriString), null)
-            var audioTrackIdx = -1
-            var audioFormat: MediaFormat? = null
+            var audioTrackIdx = -1; var audioFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
-                if (fmt.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
-                    audioTrackIdx = i
-                    audioFormat = fmt
-                    break
-                }
+                if (fmt.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) { audioTrackIdx = i; audioFormat = fmt; break }
             }
             if (audioTrackIdx < 0 || audioFormat == null) return@withContext null
-
             val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
-            val isMp3 = mime.contains("mpeg", ignoreCase = true)
+            val isMp3 = mime.contains("mpeg", true)
             val ext = if (isMp3) "mp3" else "m4a"
             val outMime = if (isMp3) "audio/mpeg" else "audio/mp4"
             val finalFileName = "$fileNameBase.$ext"
@@ -649,21 +429,15 @@ object VyroAudioCutter {
                         if (size < 0) break
                         val ts = extractor.sampleTime
                         if (ts > safeEndUs) break
-                        if (ts >= safeStartUs) {
-                            buf.position(0)
-                            buf.get(arr, 0, size)
-                            fos.write(arr, 0, size)
-                        }
+                        if (ts >= safeStartUs) { buf.position(0); buf.get(arr, 0, size); fos.write(arr, 0, size) }
                         extractor.advance()
                     }
                 }
             } else {
                 val muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 try {
-                    val muxTrack = muxer.addTrack(audioFormat)
-                    muxer.start()
-                    val info = MediaCodec.BufferInfo()
-                    var firstTs = -1L
+                    val muxTrack = muxer.addTrack(audioFormat); muxer.start()
+                    val info = MediaCodec.BufferInfo(); var firstTs = -1L
                     while (true) {
                         val size = extractor.readSampleData(buf, 0)
                         if (size < 0) break
@@ -671,22 +445,16 @@ object VyroAudioCutter {
                         if (ts > safeEndUs) break
                         if (ts >= safeStartUs) {
                             if (firstTs < 0L) firstTs = ts
-                            info.offset = 0
-                            info.size = size
-                            info.presentationTimeUs = (ts - firstTs).coerceAtLeast(0L)
-                            info.flags = extractor.sampleFlags
+                            info.offset = 0; info.size = size; info.presentationTimeUs = (ts - firstTs).coerceAtLeast(0L); info.flags = extractor.sampleFlags
                             muxer.writeSampleData(muxTrack, buf, info)
                         }
                         extractor.advance()
                     }
                     muxer.stop()
-                } finally {
-                    runCatching { muxer.release() }
-                }
+                } finally { runCatching { muxer.release() } }
             }
 
             if (!tempFile.exists() || tempFile.length() < 1024L) return@withContext null
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val relDir = if (asRingtone) "${Environment.DIRECTORY_RINGTONES}/VYRO_Ringtones" else "${Environment.DIRECTORY_MUSIC}/VYRO_Cuts"
                 val values = ContentValues().apply {
@@ -699,35 +467,26 @@ object VyroAudioCutter {
                 }
                 val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 if (uri != null) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        tempFile.inputStream().use { it.copyTo(out) }
-                    }
+                    context.contentResolver.openOutputStream(uri)?.use { out -> tempFile.inputStream().use { it.copyTo(out) } }
                     tempFile.delete()
                     if (asRingtone && Settings.System.canWrite(context)) {
-                        runCatching {
-                            RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, uri)
-                        }
+                        runCatching { RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, uri) }
                     }
                     return@withContext CutResult("$relDir/$finalFileName", uri)
                 }
             }
-
             val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "VYRO_Cuts").apply { mkdirs() }
             val dest = File(fallbackDir, finalFileName)
-            tempFile.copyTo(dest, overwrite = true)
-            tempFile.delete()
+            tempFile.copyTo(dest, overwrite = true); tempFile.delete()
             CutResult(dest.name, Uri.fromFile(dest))
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { extractor.release() }
-        }
+        } catch (_: Throwable) { null } finally { runCatching { extractor.release() } }
     }
 }
 
 @Composable
 fun RingtoneCutterDialog(
     track: AudioTrack,
+    isAr: Boolean,
     onPreviewStart: (Long) -> Unit,
     onSaved: () -> Unit,
     onShowInfo: (String, String) -> Unit,
@@ -744,27 +503,23 @@ fun RingtoneCutterDialog(
         containerColor = VyroColors.Surface,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = VyroColors.PrimarySoft)
-                    Text("مقص النغمات والمقاطع", color = VyroColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = VyroColors.Accent)
+                    Text(if (isAr) "مقص النغمات والمقاطع" else "Ringtone Cutter", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 }
                 VyroInfoButton(onClick = {
                     onShowInfo(
-                        "مقص وتعيين نغمات الرنين",
-                        "حدد بداية ونهاية الحتة اللي عاجباك من الأغنية، واضغط «معاينة» عشان تسمعها، وبعدها يا إما تحفظها كمقطع جديد في مكتبتك (VYRO_Cuts)، أو تعيّنها مباشرة كنغمة رنين لموبايلك!"
+                        if (isAr) "مقص وتعيين نغمات الرنين" else "Ringtone & Audio Cutter",
+                        if (isAr) "حدد بداية ونهاية الحتة اللي عاجباك من الأغنية، اعمل «معاينة» عشان تسمعها، وبعدها احفظها كمقطع جديد في مكتبتك أو عيّنها فوراً كنغمة رنين لموبايلك!"
+                        else "Trim any segment of your song, preview it, then save it to your music library or set it directly as your phone ringtone."
                     )
                 })
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(track.title, color = VyroColors.TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-
+                Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     RangeSlider(
                         value = range,
@@ -773,89 +528,55 @@ fun RingtoneCutterDialog(
                         colors = SliderDefaults.colors(thumbColor = VyroColors.PrimarySoft, activeTrackColor = VyroColors.Primary)
                     )
                 }
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("البداية: ${formatDuration(range.start.toLong())}", color = VyroColors.PrimarySoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text("المدة: ${formatDuration((range.endInclusive - range.start).toLong())}", color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    Text("النهاية: ${formatDuration(range.endInclusive.toLong())}", color = VyroColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(formatDuration(range.start.toLong()), color = VyroColors.PrimarySoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(formatDuration((range.endInclusive - range.start).toLong()), color = VyroColors.TextSecondary, fontSize = 12.sp)
+                    Text(formatDuration(range.endInclusive.toLong()), color = VyroColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-
-                OutlinedButton(
-                    onClick = { onPreviewStart(range.start.toLong()) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
+                OutlinedButton(onClick = { onPreviewStart(range.start.toLong()) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VyroColors.PrimarySoft)
                     Spacer(Modifier.width(6.dp))
-                    Text("معاينة من نقطة البداية", color = VyroColors.TextPrimary)
+                    Text(if (isAr) "معاينة من البداية" else "Preview from Start", color = Color.White)
                 }
-
-                if (isCutting) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = VyroColors.Primary)
-                }
-
+                if (isCutting) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = VyroColors.Primary)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = !isCutting,
                         onClick = {
                             isCutting = true
                             scope.launch {
-                                val res = VyroAudioCutter.cutAudioSegment(context, track, range.start.toLong(), range.endInclusive.toLong(), asRingtone = false)
+                                val res = VyroAudioCutter.cutAudioSegment(context, track, range.start.toLong(), range.endInclusive.toLong(), false)
                                 isCutting = false
-                                if (res != null) {
-                                    Toast.makeText(context, "تم القص والحفظ: ${res.displayPath}", Toast.LENGTH_LONG).show()
-                                    onSaved()
-                                    onDismiss()
-                                } else {
-                                    Toast.makeText(context, "تعذر قص هذا النوع من الملفات", Toast.LENGTH_SHORT).show()
-                                }
+                                if (res != null) { Toast.makeText(context, "Saved: ${res.displayPath}", Toast.LENGTH_LONG).show(); onSaved(); onDismiss() }
+                                else Toast.makeText(context, if (isAr) "تعذر قص هذا الملف" else "Could not trim file", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.SurfaceElevated)
-                    ) {
-                        Text("حفظ كمقطع", color = VyroColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                        modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                    ) { Text(if (isAr) "حفظ كمقطع" else "Save Clip", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
 
                     Button(
                         enabled = !isCutting,
                         onClick = {
                             if (!Settings.System.canWrite(context)) {
-                                Toast.makeText(context, "اسمح لتطبيق VYRO بتعديل إعدادات النظام لتعيين النغمة", Toast.LENGTH_LONG).show()
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                    )
-                                }
+                                Toast.makeText(context, if (isAr) "اسمح لـ VYRO بتعديل إعدادات النظام لتعيين النغمة" else "Allow Write Settings permission to set ringtone", Toast.LENGTH_LONG).show()
+                                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))) }
                                 return@Button
                             }
                             isCutting = true
                             scope.launch {
-                                val res = VyroAudioCutter.cutAudioSegment(context, track, range.start.toLong(), range.endInclusive.toLong(), asRingtone = true)
+                                val res = VyroAudioCutter.cutAudioSegment(context, track, range.start.toLong(), range.endInclusive.toLong(), true)
                                 isCutting = false
-                                if (res != null) {
-                                    Toast.makeText(context, "تم القص وتعيين المقطع كنغمة رنين بنجاح!", Toast.LENGTH_LONG).show()
-                                    onSaved()
-                                    onDismiss()
-                                } else {
-                                    Toast.makeText(context, "تعذر تعيين النغمة لهذا الملف", Toast.LENGTH_SHORT).show()
-                                }
+                                if (res != null) { Toast.makeText(context, if (isAr) "تم التعيين كنغمة رنين بنجاح ✓" else "Set as Ringtone ✓", Toast.LENGTH_LONG).show(); onSaved(); onDismiss() }
+                                else Toast.makeText(context, if (isAr) "تعذر تعيين النغمة" else "Could not set ringtone", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                    ) {
-                        Text("تعيين كنغمة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    ) { Text(if (isAr) "تعيين كنغمة" else "Set Ringtone", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         },
-        confirmButton = {
-            TextButton(enabled = !isCutting, onClick = onDismiss) {
-                Text("إغلاق", color = VyroColors.TextSecondary)
-            }
-        }
+        confirmButton = { TextButton(enabled = !isCutting, onClick = onDismiss) { Text(if (isAr) "إغلاق" else "Close", color = VyroColors.TextSecondary) } }
     )
 }
