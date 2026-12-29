@@ -228,6 +228,8 @@ object VyroPrefs {
     private const val KEY_LAST_VIDEO_POS = "last_video_pos"
     private const val KEY_STAT_SECONDS = "stat_listen_seconds"
     private const val KEY_STAT_TRACKS = "stat_tracks_played"
+    private const val KEY_UPDATE_ALERTS = "update_alerts_enabled"
+    private const val KEY_NOTIFIED_UPDATE_TAG = "notified_update_tag"
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -385,6 +387,20 @@ object VyroPrefs {
 
     fun resetThemeToDefault(context: Context) { setWallpaper(context, VyroWallpaper.PURE_OLED) }
     fun resetWidgetToDefault(context: Context) { setWidgetStyle(context, VyroWidgetStyle.SQUARE_POSTER) }
+
+    fun getUpdateAlertsEnabled(context: Context): Boolean =
+        VyroSafePrefs.getBoolean(prefs(context), KEY_UPDATE_ALERTS, true)
+
+    fun setUpdateAlertsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_UPDATE_ALERTS, enabled).apply()
+    }
+
+    fun getNotifiedUpdateTag(context: Context): String =
+        VyroSafePrefs.getString(prefs(context), KEY_NOTIFIED_UPDATE_TAG, "")
+
+    fun setNotifiedUpdateTag(context: Context, tag: String) {
+        prefs(context).edit().putString(KEY_NOTIFIED_UPDATE_TAG, tag).apply()
+    }
 
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()

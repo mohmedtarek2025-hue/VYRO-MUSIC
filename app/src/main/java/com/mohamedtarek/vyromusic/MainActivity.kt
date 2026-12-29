@@ -92,9 +92,12 @@ class MainActivity : ComponentActivity() {
         val token = SessionToken(this, ComponentName(this, VyroPlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
 
+        VyroUpdateNotifier.schedulePeriodicCheck(this)
+        val startOpenUpdates = intent?.getBooleanExtra(VyroUpdateNotifier.EXTRA_OPEN_UPDATES, false) == true
+
         setContent {
             VyroTheme {
-                VyroAppRoot(onExitApp = { finish() })
+                VyroAppRoot(initialOpenSettings = startOpenUpdates, onExitApp = { finish() })
             }
         }
     }
@@ -106,7 +109,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun VyroAppRoot(onExitApp: () -> Unit) {
+fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -121,7 +124,7 @@ fun VyroAppRoot(onExitApp: () -> Unit) {
     var showWelcome by remember { mutableStateOf(!VyroPrefs.hasSeenWelcome(context)) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(initialOpenSettings) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showSoundStudio by remember { mutableStateOf(false) }
     var showUpNextSheet by remember { mutableStateOf(false) }
@@ -197,7 +200,10 @@ fun VyroAppRoot(onExitApp: () -> Unit) {
     // Silent Auto-Check for Updates on Launch (from PDF requirement #199!)
     LaunchedEffect(Unit) {
         VyroUpdater.checkForUpdate(context).onSuccess { info ->
-            if (info.isNewer) availableUpdate = info
+            if (info.isNewer) {
+                availableUpdate = info
+                VyroUpdateNotifier.notifyIfNewUpdate(context, info, isAr)
+            }
         }
     }
 
@@ -402,7 +408,7 @@ fun VyroAppRoot(onExitApp: () -> Unit) {
                             onDeletePlaylist = { pl ->
                                 confirmAction = Triple(
                                     if (isAr) "حذف قائمة التشغيل" else "Delete Playlist",
-                                    if (isAr) "هل تريد حذف قائمة «${pl.name}»؟" else "Delete playlist "${pl.name}"?",
+                                    if (isAr) "هل تريد حذف قائمة «${pl.name}»؟" else "Delete playlist '${pl.name}'?",
                                     {
                                         val next = playlists.filterNot { it.id == pl.id }
                                         playlists = next; VyroPrefs.savePlaylists(context, next)
@@ -1810,6 +1816,7 @@ private fun VyroSettingsOverlay(
         mutableStateOf(preFetchedUpdate?.let { if (isAr) "تحديث جديد متاح: ${it.latestTag}" else "Update available: ${it.latestTag}" })
     }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var updateAlertsOn by remember { mutableStateOf(VyroPrefs.getUpdateAlertsEnabled(context)) }
 
     Box(modifier = Modifier.fillMaxSize().background(VyroColors.Background).pointerInput(Unit) {}.statusBarsPadding().navigationBarsPadding()) {
         LazyColumn(
@@ -1995,20 +2002,63 @@ private fun VyroSettingsOverlay(
                                 Text(if (isAr) "تطوير وبرمجة: محمد طارق (Mohamed Tarek)" else "Crafted with Innovation — Developed by Mohamed Tarek", color = VyroColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Button(
-                            onClick = {
-                                updateStatus = if (isAr) "جاري فحص أحدث إصدار..." else "Checking GitHub releases..."
-                                scope.launch {
-                                    VyroUpdater.checkForUpdate(context)
-                                        .onSuccess { info ->
-                                            updateInfo = info
-                                            updateStatus = if (info.isNewer) "${if (isAr) "تحديث جديد متاح:" else "Update available:"} ${info.latestTag}" else "${if (isAr) "أنت على أحدث إصدار" else "Up to date"} (${info.latestTag}) ✓"
-                                        }
-                                        .onFailure { e -> updateStatus = e.localizedMessage }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(VyroColors.Surface2).padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(if (isAr) "إشعار ونغمة التحديثات" else "Update Alert & Chime", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    VyroInfoButton(onClick = {
+                                        onShowInfo(
+                                            if (isAr) "تنبيه التحديثات المميز" else "Update Notification & Chime",
+                                            if (isAr) "عند صدور تحديث جديد لـ VYRO، يصلك إشعار عالي الأولوية بنغمة احترافية هادئة وواضحة حتى لو صوت الإشعارات منخفض، وتعمل مرة واحدة فقط لكل إصدار جديد."
+                                            else "Sends a high-priority notification with a custom luxury VYRO chime once per new release, clearly audible even on low ringer volume."
+                                        )
+                                    })
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
-                        ) { Text(if (isAr) "فحص التحديثات المباشرة" else "Check for Updates", color = Color.White, fontWeight = FontWeight.Bold) }
+                                Text(if (isAr) "فحص تلقائي في الخلفية بنغمة VYRO المميزة" else "Auto background check with VYRO chime", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = updateAlertsOn,
+                                onCheckedChange = {
+                                    updateAlertsOn = it
+                                    VyroPrefs.setUpdateAlertsEnabled(context, it)
+                                    if (it) VyroUpdateNotifier.schedulePeriodicCheck(context)
+                                }
+                            )
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    updateStatus = if (isAr) "جاري فحص أحدث إصدار..." else "Checking GitHub releases..."
+                                    scope.launch {
+                                        VyroUpdater.checkForUpdate(context)
+                                            .onSuccess { info ->
+                                                updateInfo = info
+                                                if (info.isNewer) VyroUpdateNotifier.notifyIfNewUpdate(context, info, isAr)
+                                                updateStatus = if (info.isNewer) "${if (isAr) "تحديث جديد متاح:" else "Update available:"} ${info.latestTag}" else "${if (isAr) "أنت على أحدث إصدار" else "Up to date"} (${info.latestTag}) ✓"
+                                            }
+                                            .onFailure { e -> updateStatus = e.localizedMessage }
+                                    }
+                                },
+                                modifier = Modifier.weight(1.35f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
+                            ) { Text(if (isAr) "فحص التحديثات" else "Check Updates", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1) }
+
+                            Button(
+                                onClick = {
+                                    VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
+                                    Toast.makeText(context, if (isAr) "نغمة تحديثات VYRO المميزة" else "VYRO Update Chime Preview", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isAr) "تجربة النغمة" else "Test Chime", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
 
                         updateStatus?.let { Text(it, color = VyroColors.TextSecondary, fontSize = 12.sp) }
                         updateInfo?.takeIf { it.isNewer }?.let { info ->
