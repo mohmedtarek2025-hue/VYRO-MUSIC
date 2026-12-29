@@ -117,26 +117,27 @@ enum class VyroWidgetStyle(
     val startColor: Int,
     val endColor: Int,
     val accentColor: Int,
-    val isCircleCover: Boolean = false
+    val isCircleCover: Boolean = false,
+    val isFullBleed: Boolean = false
 ) {
-    OLED_GLASS(0, "زجاج OLED", "OLED Glass", false, 0xE613151C.toInt(), 0xE61E1636.toInt(), 0xFF8A5CF6.toInt()),
-    VIOLET_PULSE(1, "نبض بنفسجي", "Violet Pulse", false, 0xF025144D.toInt(), 0xF0090A0F.toInt(), 0xFF8A5CF6.toInt()),
-    MINIMAL_DARK(2, "داكن هادئ", "Minimal Dark", false, 0xF213151C.toInt(), 0xF21E2128.toInt(), 0xFFFFFFFF.toInt()),
-    CYAN_NEBULA(3, "سماوي سيان", "Cyan Flow", false, 0xEB0B1B2B.toInt(), 0xEB090A0F.toInt(), 0xFF00D4FF.toInt()),
-    ROSE_VELVET(4, "مخملي وردي", "Rose Velvet", false, 0xEB2A1024.toInt(), 0xEB090A0F.toInt(), 0xFFF472B6.toInt()),
-    EMERALD_NIGHT(5, "ليل زمردي", "Emerald Night", false, 0xEB0B241E.toInt(), 0xEB090A0F.toInt(), 0xFF34D399.toInt()),
-    AMBER_STUDIO(6, "استوديو دافئ", "Warm Studio", false, 0xEB26180C.toInt(), 0xEB090A0F.toInt(), 0xFFF5A623.toInt()),
-    PURE_BLACK(7, "أسود نقي", "Pure Black", false, 0xFF000000.toInt(), 0xFF090A0F.toInt(), 0xFF8A5CF6.toInt()),
-    SQUARE_GLOW(8, "مربع متوهج", "Square Glow", true, 0xF01C1338.toInt(), 0xF0090A0F.toInt(), 0xFF8A5CF6.toInt()),
-    SQUARE_VINYL(9, "مربع فينيل", "Square Vinyl", true, 0xF213151C.toInt(), 0xF2090A0F.toInt(), 0xFFE2E8F0.toInt(), isCircleCover = true),
-    SQUARE_OCEAN(10, "مربع سيان", "Square Cyan", true, 0xF00C2236.toInt(), 0xF0090A0F.toInt(), 0xFF00D4FF.toInt()),
-    SQUARE_CRIMSON(11, "مربع قرمزي", "Square Crimson", true, 0xF030101D.toInt(), 0xF0090A0F.toInt(), 0xFFFB7185.toInt(), isCircleCover = true),
-    SQUARE_GOLD(12, "مربع ذهبي", "Square Gold", true, 0xF02B1F0B.toInt(), 0xF0090A0F.toInt(), 0xFFF5A623.toInt()),
-    SQUARE_OLED(13, "مربع OLED", "Square OLED", true, 0xFF000000.toInt(), 0xFF13151C.toInt(), 0xFF8A5CF6.toInt(), isCircleCover = true);
+    SQUARE_POSTER(0, "غلاف كامل", "Full Cover", true, 0xFF13151C.toInt(), 0xFF090A0F.toInt(), 0xFF8A5CF6.toInt(), isFullBleed = true),
+    OLED_GLASS(1, "زجاج OLED", "OLED Glass", false, 0xE613151C.toInt(), 0xE61E1636.toInt(), 0xFF8A5CF6.toInt()),
+    VIOLET_PULSE(2, "نبض بنفسجي", "Violet Pulse", false, 0xF025144D.toInt(), 0xF0090A0F.toInt(), 0xFF8A5CF6.toInt()),
+    MINIMAL_DARK(3, "داكن هادئ", "Minimal Dark", false, 0xF213151C.toInt(), 0xF21E2128.toInt(), 0xFFFFFFFF.toInt()),
+    CYAN_NEBULA(4, "سماوي سيان", "Cyan Flow", false, 0xEB0B1B2B.toInt(), 0xEB090A0F.toInt(), 0xFF00D4FF.toInt()),
+    ROSE_VELVET(5, "مخملي وردي", "Rose Velvet", false, 0xEB2A1024.toInt(), 0xEB090A0F.toInt(), 0xFFF472B6.toInt()),
+    EMERALD_NIGHT(6, "ليل زمردي", "Emerald Night", false, 0xEB0B241E.toInt(), 0xEB090A0F.toInt(), 0xFF34D399.toInt()),
+    AMBER_STUDIO(7, "استوديو دافئ", "Warm Studio", false, 0xEB26180C.toInt(), 0xEB090A0F.toInt(), 0xFFF5A623.toInt()),
+    SQUARE_GLOW(8, "مربع متوهج", "Square Glow", true, 0xF01C1338.toInt(), 0xF0090A0F.toInt(), 0xFF8A5CF6.toInt(), isFullBleed = true),
+    SQUARE_VINYL(9, "مربع فينيل", "Square Vinyl", true, 0xF213151C.toInt(), 0xF2090A0F.toInt(), 0xFFE2E8F0.toInt(), isCircleCover = true, isFullBleed = false),
+    SQUARE_OCEAN(10, "مربع سيان", "Square Cyan", true, 0xF00C2236.toInt(), 0xF0090A0F.toInt(), 0xFF00D4FF.toInt(), isFullBleed = true),
+    SQUARE_CRIMSON(11, "مربع قرمزي", "Square Crimson", true, 0xF030101D.toInt(), 0xF0090A0F.toInt(), 0xFFFB7185.toInt(), isFullBleed = true),
+    SQUARE_GOLD(12, "مربع ذهبي", "Square Gold", true, 0xF02B1F0B.toInt(), 0xF0090A0F.toInt(), 0xFFF5A623.toInt(), isFullBleed = true),
+    SQUARE_OLED(13, "مربع OLED", "Square OLED", true, 0xFF000000.toInt(), 0xFF13151C.toInt(), 0xFF8A5CF6.toInt(), isFullBleed = true);
 
     fun label(isAr: Boolean): String = if (isAr) labelAr else labelEn
     companion object {
-        fun fromId(id: Int): VyroWidgetStyle = entries.firstOrNull { it.id == id } ?: OLED_GLASS
+        fun fromId(id: Int): VyroWidgetStyle = entries.firstOrNull { it.id == id } ?: SQUARE_POSTER
     }
 }
 
@@ -278,12 +279,23 @@ object VyroPrefs {
         prefs(context).edit().putBoolean(KEY_SW_VIDEO, preferSw).apply()
     }
 
-    fun saveLastPlayback(context: Context, trackId: Long, positionMs: Long) {
-        prefs(context).edit()
+    fun saveLastPlayback(context: Context, trackId: Long, positionMs: Long, track: AudioTrack? = null) {
+        val ed = prefs(context).edit()
             .putLong(KEY_LAST_TRACK_ID, trackId)
             .putLong(KEY_LAST_POS_MS, positionMs.coerceAtLeast(0L))
-            .apply()
+        if (track != null) {
+            ed.putString("last_title", track.title)
+                .putString("last_artist", track.artist)
+                .putString("last_uri", track.uriString)
+                .putString("last_file_path", track.filePath ?: "")
+        }
+        ed.apply()
     }
+
+    fun getLastTitle(context: Context): String = VyroSafePrefs.getString(prefs(context), "last_title", "VYRO Music")
+    fun getLastArtist(context: Context): String = VyroSafePrefs.getString(prefs(context), "last_artist", "Mohamed Tarek")
+    fun getLastUri(context: Context): String = VyroSafePrefs.getString(prefs(context), "last_uri", "")
+    fun getLastFilePath(context: Context): String = VyroSafePrefs.getString(prefs(context), "last_file_path", "")
 
     fun getLastTrackId(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_TRACK_ID, -1L)
     fun getLastPosMs(context: Context): Long = VyroSafePrefs.getLong(prefs(context), KEY_LAST_POS_MS, 0L)
@@ -372,11 +384,11 @@ object VyroPrefs {
     }
 
     fun resetThemeToDefault(context: Context) { setWallpaper(context, VyroWallpaper.PURE_OLED) }
-    fun resetWidgetToDefault(context: Context) { setWidgetStyle(context, VyroWidgetStyle.OLED_GLASS) }
+    fun resetWidgetToDefault(context: Context) { setWidgetStyle(context, VyroWidgetStyle.SQUARE_POSTER) }
 
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.3-TITAN")
+        root.put("version", "6.0.4-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

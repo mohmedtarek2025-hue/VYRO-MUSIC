@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
@@ -31,6 +32,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.*
@@ -65,6 +67,59 @@ class VyroRenderersFactory(
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(arrayOf(dspProcessor))
             .build()
+    }
+}
+
+/**
+ * Guarantees Android SystemUI, Samsung Now Bar, Lock Screen, Notification Shade, Bluetooth & Car controls
+ * ALWAYS display and execute BOTH Previous (|<) and Next (>|) buttons seamlessly!
+ */
+class VyroSessionPlayer(
+    private val serviceContext: Context,
+    player: Player
+) : ForwardingPlayer(player) {
+
+    private fun withSkipCommands(base: Player.Commands): Player.Commands {
+        return base.buildUpon()
+            .addAll(
+                COMMAND_SEEK_TO_PREVIOUS,
+                COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                COMMAND_SEEK_TO_NEXT,
+                COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
+            )
+            .build()
+    }
+
+    override fun getAvailableCommands(): Player.Commands = withSkipCommands(super.getAvailableCommands())
+
+    override fun isCommandAvailable(command: Int): Boolean {
+        return when (command) {
+            COMMAND_SEEK_TO_PREVIOUS,
+            COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            COMMAND_SEEK_TO_NEXT,
+            COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+            else -> super.isCommandAvailable(command)
+        }
+    }
+
+    override fun hasNextMediaItem(): Boolean = true
+    override fun hasPreviousMediaItem(): Boolean = true
+
+    override fun seekToNext() {
+        VyroPlayerHost.smartNext(serviceContext)
+    }
+
+    override fun seekToNextMediaItem() {
+        VyroPlayerHost.smartNext(serviceContext)
+    }
+
+    override fun seekToPrevious() {
+        VyroPlayerHost.smartPrev(serviceContext)
+    }
+
+    override fun seekToPreviousMediaItem() {
+        VyroPlayerHost.smartPrev(serviceContext)
     }
 }
 
@@ -174,7 +229,7 @@ object VyroPlayerHost {
                 if (isPlaying) playSessionStartMs = System.currentTimeMillis() else flushListeningTime()
                 appContext?.let { ctx ->
                     _currentTrack.value?.let { t ->
-                        if (!t.isCloud && t.id > 0) VyroPrefs.saveLastPlayback(ctx, t.id, exoPlayer.currentPosition)
+                        if (!t.isCloud && t.id > 0) VyroPrefs.saveLastPlayback(ctx, t.id, exoPlayer.currentPosition, t)
                     }
                     VyroWidgetProvider.updateAllWidgets(ctx)
                 }
@@ -200,7 +255,6 @@ object VyroPlayerHost {
             _positionMs.value = pos
             if (dur > 0L) _durationMs.value = dur
 
-            // Smooth real Crossfade fade-in / fade-out
             val cf = _crossfadeSec.value
             if (cf > 0 && dur > cf * 2000L) {
                 val window = cf * 1000L
@@ -219,7 +273,7 @@ object VyroPlayerHost {
                 saveCounter = 0
                 val ctx = appContext
                 val tr = _currentTrack.value
-                if (ctx != null && tr != null && !tr.isCloud && tr.id > 0) VyroPrefs.saveLastPlayback(ctx, tr.id, pos)
+                if (ctx != null && tr != null && !tr.isCloud && tr.id > 0) VyroPrefs.saveLastPlayback(ctx, tr.id, pos, tr)
             }
         }
         if (_sleepRemainingMs.value > 0L) {
@@ -321,6 +375,17 @@ object VyroPlayerHost {
         }
     }
 
+    fun addToQueueNext(track: AudioTrack) {
+        val cur = _queue.value.toMutableList()
+        if (cur.isEmpty()) {
+            _queue.value = listOf(track)
+            return
+        }
+        val insertIdx = (_currentIndex.value + 1).coerceIn(0, cur.size)
+        cur.add(insertIdx, track)
+        _queue.value = cur
+    }
+
     fun playTrack(context: Context, track: AudioTrack, newQueue: List<AudioTrack>? = null, seekToMs: Long = 0L) {
         if (newQueue != null && newQueue.isNotEmpty()) _queue.value = newQueue
         else if (_queue.value.size <= 1 && _tracks.value.isNotEmpty() && !track.isCloud && track.id > 0) _queue.value = _tracks.value
@@ -332,26 +397,39 @@ object VyroPlayerHost {
         _positionMs.value = seekToMs
         _durationMs.value = track.durationMs
         if (!track.isCloud && track.id > 0) {
-            VyroPrefs.saveLastPlayback(context, track.id, seekToMs)
+            VyroPrefs.saveLastPlayback(context, track.id, seekToMs, track)
             VyroPrefs.pushRecentId(context, track.id)
             VyroPrefs.incrementPlayCount(context, track.id)
             _statsRefresh.value += 1
         }
         updateArtworkPalette(context, track)
 
-        ensureServiceAndRun(context) {
-            val p = player ?: return@ensureServiceAndRun
-            val mediaItem = MediaItem.Builder()
-                .setUri(track.uriString)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album).build())
-                .build()
-            p.volume = 1f
-            p.setMediaItem(mediaItem)
-            p.playbackParameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
-            p.prepare()
-            if (seekToMs > 0L) p.seekTo(seekToMs)
-            p.play()
-            VyroWidgetProvider.updateAllWidgets(context)
+        scope.launch {
+            val artBytes = withContext(Dispatchers.IO) {
+                if (!track.isCloud) VyroArtworkCache.getArtworkJpegBytes(context, track) else null
+            }
+            ensureServiceAndRun(context) {
+                val p = player ?: return@ensureServiceAndRun
+                val metaBuilder = MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album)
+                if (artBytes != null && artBytes.isNotEmpty()) {
+                    metaBuilder.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(track.id.toString())
+                    .setUri(track.uriString)
+                    .setMediaMetadata(metaBuilder.build())
+                    .build()
+                p.volume = 1f
+                p.setMediaItem(mediaItem)
+                p.playbackParameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
+                p.prepare()
+                if (seekToMs > 0L) p.seekTo(seekToMs)
+                p.play()
+                VyroWidgetProvider.updateAllWidgets(context)
+            }
         }
     }
 
@@ -534,12 +612,19 @@ class VyroPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        val notifProvider = DefaultMediaNotificationProvider.Builder(this).build().apply {
+            setSmallIcon(R.drawable.ic_vyro_fg)
+        }
+        setMediaNotificationProvider(notifProvider)
+
         val renderersFactory = VyroRenderersFactory(this, VyroPlayerHost.sharedDspProcessor, false)
         val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val player = ExoPlayer.Builder(this, renderersFactory).setAudioAttributes(audioAttributes, true).setHandleAudioBecomingNoisy(true).build()
         val openAppIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val sessionPlayer = VyroSessionPlayer(this, player)
+
         exoPlayer = player
-        mediaSession = MediaSession.Builder(this, player).setSessionActivity(openAppIntent).build()
+        mediaSession = MediaSession.Builder(this, sessionPlayer).setSessionActivity(openAppIntent).build()
         VyroPlayerHost.attachService(this, player)
 
         runCatching {
@@ -550,11 +635,11 @@ class VyroPlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
-    override fun onTaskRemoved(rootIntent: Intent?) { val p = mediaSession?.player; if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf() }
+    override fun onTaskRemoved(rootIntent: Intent?) { val p = exoPlayer; if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf() }
     override fun onDestroy() {
         runCatching { unregisterReceiver(btReceiver) }
         serviceScope.cancel(); VyroPlayerHost.detachService()
-        mediaSession?.run { player.release(); release() }
+        mediaSession?.release(); exoPlayer?.release()
         mediaSession = null; exoPlayer = null
         super.onDestroy()
     }

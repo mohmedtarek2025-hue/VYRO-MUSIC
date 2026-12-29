@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.SpanStyle
@@ -268,6 +269,7 @@ fun DynamicSyncedLyricsOverlay(
     Box(
         modifier = Modifier.fillMaxSize().background(VyroColors.Background)
             .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.36f), Color(0xFF0C0D16), VyroColors.Background)))
+            .pointerInput(Unit) {}
             .statusBarsPadding().navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp)) {

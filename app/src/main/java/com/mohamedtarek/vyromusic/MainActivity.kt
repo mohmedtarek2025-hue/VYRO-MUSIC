@@ -5,6 +5,7 @@ import android.bluetooth.le.ScanCallback
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -77,7 +79,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         VyroPlayerHost.initPrefs(this)
         VyroCloudManager.checkExistingSignIn(this)
@@ -391,6 +399,16 @@ fun VyroAppRoot(onExitApp: () -> Unit) {
                                 selectedTab = VyroTab.CLOUD
                                 scope.launch { VyroCloudManager.uploadAudioTrack(context, track) }
                             },
+                            onDeletePlaylist = { pl ->
+                                confirmAction = Triple(
+                                    if (isAr) "حذف قائمة التشغيل" else "Delete Playlist",
+                                    if (isAr) "هل تريد حذف قائمة «${pl.name}»؟" else "Delete playlist "${pl.name}"?",
+                                    {
+                                        val next = playlists.filterNot { it.id == pl.id }
+                                        playlists = next; VyroPrefs.savePlaylists(context, next)
+                                    }
+                                )
+                            },
                             onOpenLyrics = { lyricsTrack = it },
                             onOpenCutter = { cutterTrack = it }
                         )
@@ -636,12 +654,14 @@ private fun VyroHomeMusicScreen(
     onCreatePlaylist: (String) -> Unit,
     onAddTrackToPlaylist: (String, Long) -> Unit,
     onUploadToCloud: (AudioTrack) -> Unit,
+    onDeletePlaylist: (VyroPlaylist) -> Unit,
     onOpenLyrics: (AudioTrack) -> Unit,
     onOpenCutter: (AudioTrack) -> Unit
 ) {
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var trackForMenu by remember { mutableStateOf<AudioTrack?>(null) }
+    var trackForInfo by remember { mutableStateOf<AudioTrack?>(null) }
 
     val recentIds = remember(statsRefresh) { VyroPrefs.getRecentIds(context) }
     val playCounts = remember(statsRefresh) { VyroPrefs.getPlayCounts(context) }
@@ -814,6 +834,9 @@ private fun VyroHomeMusicScreen(
                             Text(pl.name, color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text("${pl.trackIds.size} ${if (isAr) "أغنية" else "tracks"}", color = VyroColors.TextSecondary, fontSize = 12.sp)
                         }
+                        IconButton(onClick = { onDeletePlaylist(pl) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = VyroColors.Rose)
+                        }
                     }
                 }
             }
@@ -899,9 +922,26 @@ private fun VyroHomeMusicScreen(
             title = { Text(track.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MenuActionBtn(Icons.Rounded.QueuePlayNext, if (isAr) "تشغيل تالياً في القائمة" else "Play Next", VyroColors.PrimarySoft) {
+                        VyroPlayerHost.addToQueueNext(track)
+                        trackForMenu = null
+                        Toast.makeText(context, if (isAr) "تمت الإضافة للتالي" else "Added to Play Next", Toast.LENGTH_SHORT).show()
+                    }
                     MenuActionBtn(Icons.Rounded.ContentCut, if (isAr) "قص وتعيين كنغمة رنين" else "Ringtone Cutter", VyroColors.Accent) { trackForMenu = null; onOpenCutter(track) }
                     MenuActionBtn(Icons.Rounded.Lyrics, if (isAr) "كلمات متزامنة (كاريوكي)" else "Synced Karaoke Lyrics", VyroColors.PrimarySoft) { trackForMenu = null; onOpenLyrics(track) }
                     MenuActionBtn(Icons.Rounded.CloudUpload, if (isAr) "رفع إلى سحابة Google Drive" else "Upload to Google Drive", VyroColors.Secondary) { trackForMenu = null; onUploadToCloud(track) }
+                    MenuActionBtn(Icons.Rounded.Share, if (isAr) "مشاركة الملف الصوتي" else "Share Audio File", VyroColors.Emerald) {
+                        trackForMenu = null
+                        runCatching {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "audio/*"
+                                putExtra(Intent.EXTRA_STREAM, Uri.parse(track.uriString))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(share, track.title))
+                        }
+                    }
+                    MenuActionBtn(Icons.Rounded.Info, if (isAr) "معلومات الملف" else "File Details", VyroColors.TextSecondary) { trackForMenu = null; trackForInfo = track }
                     MenuActionBtn(Icons.Rounded.VisibilityOff, if (isAr) "إخفاء الأغنية من المكتبة" else "Hide from Library", VyroColors.Rose) { trackForMenu = null; onHideTrack(track.id) }
                     if (playlists.isNotEmpty()) {
                         Text(if (isAr) "إضافة إلى قائمة تشغيل:" else "Add to Playlist:", color = VyroColors.TextSecondary, fontSize = 12.sp)
@@ -914,6 +954,27 @@ private fun VyroHomeMusicScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { trackForMenu = null }) { Text(if (isAr) "إغلاق" else "Close") } }
+        )
+    }
+
+    trackForInfo?.let { t ->
+        val ext = t.filePath?.substringAfterLast('.', "")?.uppercase(Locale.US)?.ifBlank { "AUDIO" } ?: "AUDIO"
+        AlertDialog(
+            onDismissRequest = { trackForInfo = null },
+            containerColor = VyroColors.Surface,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text(if (isAr) "معلومات الملف" else "File Details", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${if (isAr) "العنوان:" else "Title:"} ${t.title}", color = Color.White, fontSize = 13.sp)
+                    Text("${if (isAr) "الفنان:" else "Artist:"} ${t.artist}", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                    Text("${if (isAr) "الألبوم:" else "Album:"} ${t.album}", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                    Text("${if (isAr) "المدة:" else "Duration:"} ${formatDuration(t.durationMs)}", color = VyroColors.TextSecondary, fontSize = 13.sp)
+                    Text("${if (isAr) "الحجم والصيغة:" else "Size & Format:"} ${formatFileSize(t.sizeBytes)} • $ext", color = VyroColors.PrimarySoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${if (isAr) "المجلد:" else "Folder:"} ${t.folderName}", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { trackForInfo = null }) { Text(if (isAr) "إغلاق" else "Close", color = VyroColors.PrimarySoft) } }
         )
     }
 }
@@ -1046,9 +1107,8 @@ private fun VyroNowPlayingOverlay(
             .navigationBarsPadding()
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top bar (exact match to Screen 2)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1088,47 +1148,75 @@ private fun VyroNowPlayingOverlay(
                 }
             }
 
-            // Gallery Swipeable Album Cover
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxWidth().height(295.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    pageSpacing = 18.dp
-                ) { page ->
-                    val pageTrack = effectiveQueue[page]
-                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
-                    val scale = 1f - (pageOffset * 0.08f)
-                    val alpha = 1f - (pageOffset * 0.35f)
-                    Box(modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha }, contentAlignment = Alignment.Center) {
-                        TrackArtworkImage(track = pageTrack, modifier = Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 24.dp, iconSize = 86.dp)
+            Spacer(Modifier.height(6.dp))
+
+            // Responsive Gallery Swipeable Album Cover (adapts cleanly so buttons NEVER overlap!)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        pageSpacing = 18.dp
+                    ) { page ->
+                        val pageTrack = effectiveQueue[page]
+                        val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
+                        val scale = 1f - (pageOffset * 0.08f)
+                        val alpha = 1f - (pageOffset * 0.35f)
+                        Box(
+                            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TrackArtworkImage(
+                                track = pageTrack,
+                                modifier = Modifier
+                                    .sizeIn(maxWidth = 310.dp, maxHeight = 310.dp)
+                                    .fillMaxHeight(0.92f)
+                                    .aspectRatio(1f, matchHeightConstraintsFirst = true),
+                                cornerRadius = 24.dp,
+                                iconSize = 82.dp
+                            )
+                        }
                     }
                 }
             }
 
-            // Centered Title & Artist (Exact Screen 2!)
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(14.dp))
+
+            // Centered Title & Artist
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(track.title, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Text(track.artist, color = VyroColors.TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             }
 
-            // Strictly LTR Seekbar + Transport Row (Exact Screen 2!)
+            Spacer(Modifier.height(10.dp))
+
+            // Strictly LTR Seekbar + Transport Row with generous breathing room
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Slider(
-                            value = positionMs.coerceIn(0L, safeDuration).toFloat(),
-                            onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
-                            valueRange = 0f..safeDuration.toFloat(),
-                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = VyroColors.Primary, inactiveTrackColor = Color(0x33FFFFFF))
-                        )
-                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
-                            Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
-                        }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Slider(
+                        value = positionMs.coerceIn(0L, safeDuration).toFloat(),
+                        onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
+                        valueRange = 0f..safeDuration.toFloat(),
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = VyroColors.Primary, inactiveTrackColor = Color(0x33FFFFFF))
+                    )
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
+                        Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(onClick = { VyroPlayerHost.toggleShuffle() }) {
                             Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = if (shuffle) VyroColors.Primary else VyroColors.TextSecondary, modifier = Modifier.size(22.dp))
                         }
@@ -1136,12 +1224,12 @@ private fun VyroNowPlayingOverlay(
                             Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
                         Box(
-                            modifier = Modifier.size(72.dp).clip(CircleShape).background(VyroColors.Surface2)
+                            modifier = Modifier.size(66.dp).clip(CircleShape).background(VyroColors.Surface2)
                                 .border(1.dp, Color(0x28FFFFFF), CircleShape)
                                 .clickable { VyroPlayerHost.smartTogglePlay(context) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(38.dp))
+                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(36.dp))
                         }
                         IconButton(onClick = { VyroPlayerHost.smartNext(context) }) {
                             Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(34.dp))
@@ -1153,13 +1241,17 @@ private fun VyroNowPlayingOverlay(
                 }
             }
 
-            // EXACT 4-Tile Quick Action Row from Screen 2: EQ | 8D | Lyrics | Video
+            Spacer(Modifier.height(18.dp))
+
+            // 4-Tile Quick Action Row: EQ | 8D | Lyrics | Video
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 NowPlayingActionTile(Icons.Rounded.GraphicEq, if (isAr) "المعادل" else "EQ", false, Modifier.weight(1f), onOpenSoundStudio)
                 NowPlayingActionTile(Icons.Rounded.Headphones, "8D", is8DActive, Modifier.weight(1f)) { VyroPlayerHost.set8DEnabled(context, !is8DActive) }
                 NowPlayingActionTile(Icons.Rounded.Lyrics, if (isAr) "كلمات" else "Lyrics", false, Modifier.weight(1f), onOpenLyrics)
                 NowPlayingActionTile(Icons.Rounded.OndemandVideo, if (isAr) "فيديو" else "Video", false, Modifier.weight(1f), onOpenVideos)
             }
+
+            Spacer(Modifier.height(12.dp))
 
             // EXACT Bottom "Up Next • X tracks v" Bar from Screen 2!
             VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, containerColor = VyroColors.Surface, onClick = onOpenUpNext) {
@@ -1292,8 +1384,8 @@ private fun SmartBluetoothHubTab(
                     VyroInfoButton(onClick = {
                         onShowInfo(
                             if (isAr) "مركز البلوتوث والهولوجرام" else "Smart Bluetooth Hub",
-                            if (isAr) "يعرض حالتك الحقيقية فقط بدون أي بيانات وهمية: لو البلوتوث شغال ومتصل بسماعة أو عربية يطلعلك مجسّم 3D تفاعلي + نسبة البطارية الحقيقية + إعدادات خاصة بكل جهاز + وضع السيارة."
-                            else "Displays real Bluetooth status only (no fake data): interactive 3D hologram, real AirPods BLE battery, per-device sound profiles, and Car Mode."
+                            if (isAr) "يتعرف تلقائياً على سماعتك أو سيارتك المتصلة ويعرض المجسّم ثلاثي الأبعاد، نسبة البطارية، وإعدادات الصوت المخصصة لكل جهاز."
+                            else "Automatically detects connected audio devices with interactive 3D hologram, AirPods battery, per-device profiles, and Car Mode."
                         )
                     })
                 }
@@ -1464,7 +1556,7 @@ private fun SmartBluetoothHubTab(
 @Composable
 private fun CarModeOverlay(context: Context, isAr: Boolean, track: AudioTrack, isPlaying: Boolean, accent: Color, onClose: () -> Unit) {
     BackHandler(enabled = true) { onClose() }
-    Box(modifier = Modifier.fillMaxSize().background(VyroColors.Background).background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.28f), VyroColors.Background))).statusBarsPadding().navigationBarsPadding().padding(22.dp)) {
+    Box(modifier = Modifier.fillMaxSize().background(VyroColors.Background).background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.28f), VyroColors.Background))).pointerInput(Unit) {}.statusBarsPadding().navigationBarsPadding().padding(22.dp)) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1494,11 +1586,11 @@ private fun CarModeOverlay(context: Context, isAr: Boolean, track: AudioTrack, i
                 }
             }
             Button(
-                onClick = { VyroBluetoothEngine.forceCarAudioMusicMode(context, 90); Toast.makeText(context, if (isAr) "تم إجبار قناة الموسيقى على السيارة" else "Forced Car Music Channel", Toast.LENGTH_SHORT).show() },
+                onClick = { VyroBluetoothEngine.forceCarAudioMusicMode(context, 90); Toast.makeText(context, if (isAr) "تمت مزامنة الصوت مع نظام السيارة" else "Car Audio Synced", Toast.LENGTH_SHORT).show() },
                 modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(22.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
             ) {
                 Icon(Icons.Rounded.VolumeUp, contentDescription = null); Spacer(Modifier.width(8.dp))
-                Text(if (isAr) "إجبار الصوت على شاشة السيارة" else "Force Car Audio Channel", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(if (isAr) "مزامنة الصوت مع نظام السيارة" else "Sync Car Audio Output", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1538,7 +1630,7 @@ private fun VyroSoundStudioSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (isAr) "استوديو الصوت TITAN" else "TITAN Sound Studio", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    VyroInfoButton(onClick = { onShowInfo("TITAN PCM Audio Engine", if (isAr) "معالج صوت 16-bit حقيقي بدون غروشة يعمل على سماعة الهاتف والهاندفري والإيربودز والسيارة." else "Zero-distortion 16-bit PCM DSP engine working on all outputs.") })
+                    VyroInfoButton(onClick = { onShowInfo("TITAN PCM Audio Engine", if (isAr) "معالج صوت PCM 16-bit عالي الدقة يعمل بسلاسة على جميع مخارج الصوت والسماعات." else "Zero-distortion 16-bit PCM DSP engine working on all outputs.") })
                 }
                 IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = VyroColors.TextSecondary) }
             }
@@ -1603,14 +1695,14 @@ private fun VyroSoundStudioSheet(
             VyroTonalCard(containerColor = VyroColors.Surface2, cornerRadius = 20.dp) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isAr) "محسّنات الصوت بدون غروشة" else "Zero-Distortion Enhancers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(if (isAr) "محسّنات TITAN الصوتية" else "TITAN Sound Enhancers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         TextButton(onClick = { VyroPlayerHost.resetEnhancers(context) }) { Text(if (isAr) "تصفير" else "Zero", color = VyroColors.PrimarySoft, fontSize = 12.sp) }
                     }
-                    EnhancerSliderRow(if (isAr) "تعزيز البيز (Sub-Bass)" else "Sub-Bass Boost", bass, { VyroPlayerHost.setBass(context, it) }) { onShowInfo("Sub-Bass", if (isAr) "بيز عميق ونظيف بدون تشويش." else "Deep clean sub-bass.") }
+                    EnhancerSliderRow(if (isAr) "تعزيز البيز (Sub-Bass)" else "Sub-Bass Boost", bass, { VyroPlayerHost.setBass(context, it) }) { onShowInfo("Sub-Bass", if (isAr) "تعزيز عميق ومتوازن للترددات المنخفضة." else "Deep clean sub-bass.") }
                     EnhancerSliderRow(if (isAr) "الصوت الفخم (Luxury Tone)" else "Luxury Tone", lux, { VyroPlayerHost.setLuxuryTone(context, it) }) { onShowInfo("Luxury Tone", if (isAr) "دفء مخملي ولمعة استوديو راقية." else "Warm velvety studio air.") }
                     EnhancerSliderRow(if (isAr) "نقاء صوت المغني (Vocal)" else "Vocal Clarity", vocal, { VyroPlayerHost.setVocalClarity(context, it) }) { onShowInfo("Vocal Clarity", if (isAr) "يبرز صوت المغني والكلام بوضوح." else "Brings vocals forward cleanly.") }
                     EnhancerSliderRow(if (isAr) "اتساع المسرح (3D Stage)" else "3D Stereo Stage", virt, { VyroPlayerHost.setVirtualizer(context, it) }) { onShowInfo("3D Stage", if (isAr) "يوسّع مجال الصوت يمين وشمال." else "Widens stereo soundstage.") }
-                    EnhancerSliderRow(if (isAr) "الصوت المضخّم (Mega Amp)" else "Mega Amp", mega, { VyroPlayerHost.setMegaAmp(context, it) }) { onShowInfo("Mega Amp", if (isAr) "رفع الصوت بأمان مع مانع غروشة." else "Safe dynamic loudness boost.") }
+                    EnhancerSliderRow(if (isAr) "الصوت المضخّم (Mega Amp)" else "Mega Amp", mega, { VyroPlayerHost.setMegaAmp(context, it) }) { onShowInfo("Mega Amp", if (isAr) "تعزيز متوازن لمستوى الصوت مع حماية ديناميكية للسماعة." else "Safe dynamic loudness boost.") }
                 }
             }
 
@@ -1719,7 +1811,7 @@ private fun VyroSettingsOverlay(
     }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
-    Box(modifier = Modifier.fillMaxSize().background(VyroColors.Background).statusBarsPadding().navigationBarsPadding()) {
+    Box(modifier = Modifier.fillMaxSize().background(VyroColors.Background).pointerInput(Unit) {}.statusBarsPadding().navigationBarsPadding()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 36.dp),
@@ -1847,7 +1939,7 @@ private fun VyroSettingsOverlay(
                     Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(if (isAr) "إجبار الفك البرمجي للفيديو (SW)" else "Force SW Video Decoder", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(if (isAr) "محرك فك التشفير البرمجي (SW)" else "Software Video Decoder (SW)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 VyroInfoButton(onClick = { onShowInfo("HW vs SW", if (isAr) "خلّيها مقفولة (HW) لأعلى سلاسة. فعّلها (SW) لو فيديو صيغته غريبة أو غير مدعوم على جهازك." else "Use SW only for unsupported video codecs or resolutions.") })
                             }
                             Text(if (isAr) "لتشغيل الصيغ غير المدعومة على المعالج" else "For unsupported video formats", color = VyroColors.TextSecondary, fontSize = 12.sp)

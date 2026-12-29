@@ -44,6 +44,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 
@@ -100,6 +101,34 @@ object VyroArtworkCache {
     }
 
     fun getCached(trackId: Long): Bitmap? = bmpCache.get(trackId)
+
+    fun loadTrackBitmapSync(context: Context, trackId: Long, uriString: String, filePath: String?, maxDim: Int = 512): Bitmap? {
+        if (trackId > 0L) bmpCache.get(trackId)?.let { return it }
+        if (uriString.isBlank() || uriString.startsWith("http")) return null
+        var result: Bitmap? = null
+        val mmr = MediaMetadataRetriever()
+        try {
+            if (!filePath.isNullOrBlank() && File(filePath).exists()) mmr.setDataSource(filePath)
+            else mmr.setDataSource(context, Uri.parse(uriString))
+            val pic = mmr.embeddedPicture
+            if (pic != null && pic.isNotEmpty()) result = decodeSampledBitmap(pic, maxDim)
+        } catch (_: Throwable) {
+        } finally { runCatching { mmr.release() } }
+        if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { result = context.contentResolver.loadThumbnail(Uri.parse(uriString), Size(maxDim, maxDim), null) }
+        }
+        if (result != null && trackId > 0L) bmpCache.put(trackId, result)
+        return result
+    }
+
+    fun getArtworkJpegBytes(context: Context, track: AudioTrack): ByteArray? {
+        val bmp = getCached(track.id) ?: loadTrackBitmapSync(context, track.id, track.uriString, track.filePath, 512) ?: return null
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            out.toByteArray()
+        }.getOrNull()
+    }
 
     suspend fun loadTrackBitmap(context: Context, track: AudioTrack, maxDim: Int = 512): Bitmap? {
         if (track.isCloud) return null
@@ -430,13 +459,13 @@ fun WelcomeVyro60Dialog(isAr: Boolean, onDismiss: () -> Unit) {
                     )
                     WelcomeBoardRow(
                         Icons.Rounded.Palette,
-                        if (isAr) "تصميم عصري و5 خلفيات فاخرة" else "Modern Design",
+                        if (isAr) "5 خلفيات فاخرة وتخصيص شامل" else "Modern Design",
                         if (isAr) "واجهة OLED أنيقة، 14 ويدجت، وزر شرح (i)" else "Pure & Elegant OLED UI + 5 Wallpapers"
                     )
                     WelcomeBoardRow(
                         Icons.Rounded.Bolt,
-                        if (isAr) "محرك TITAN 8D ومقص النغمات" else "Performance Boost",
-                        if (isAr) "صوت محيطي 8D بدون غروشة + كلمات كاريوكي" else "True 8D PCM DSP, Karaoke Lyrics & Cutter"
+                        if (isAr) "محرك الصوت TITAN" else "Performance Boost",
+                        if (isAr) "صوت محيطي 8D نقي + كلمات متزامنة ومقص نغمات" else "True 8D PCM DSP, Karaoke Lyrics & Cutter"
                     )
                 }
 

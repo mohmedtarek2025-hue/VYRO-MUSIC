@@ -118,6 +118,7 @@ File(layoutDir, "vyro_widget.xml").writeText(
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="horizontal"
+            android:layoutDirection="ltr"
             android:gravity="center_vertical"
             android:paddingStart="12dp"
             android:paddingEnd="10dp"
@@ -126,8 +127,8 @@ File(layoutDir, "vyro_widget.xml").writeText(
 
             <ImageView
                 android:id="@+id/widget_art_wide"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
                 android:scaleType="centerCrop"
                 android:src="@drawable/ic_vyro_fg" />
 
@@ -143,10 +144,14 @@ File(layoutDir, "vyro_widget.xml").writeText(
                     android:id="@+id/widget_title_wide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="VYRO 6.0"
+                    android:text="VYRO Music"
                     android:textColor="#FFFFFFFF"
                     android:textStyle="bold"
                     android:textSize="14sp"
+                    android:shadowColor="#AA000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="3"
                     android:singleLine="true"
                     android:ellipsize="end" />
 
@@ -155,8 +160,12 @@ File(layoutDir, "vyro_widget.xml").writeText(
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="Mohamed Tarek"
-                    android:textColor="#FFA0A3AD"
+                    android:textColor="#FFD0D3DC"
                     android:textSize="11sp"
+                    android:shadowColor="#AA000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="3"
                     android:singleLine="true"
                     android:ellipsize="end" />
             </LinearLayout>
@@ -191,31 +200,32 @@ File(layoutDir, "vyro_widget.xml").writeText(
             android:gravity="bottom|center_horizontal"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
             android:visibility="gone">
 
             <ImageView
                 android:id="@+id/widget_art_square"
-                android:layout_width="78dp"
-                android:layout_height="78dp"
-                android:layout_marginBottom="6dp"
+                android:layout_width="82dp"
+                android:layout_height="82dp"
+                android:layout_marginBottom="8dp"
                 android:scaleType="centerCrop"
-                android:src="@drawable/ic_vyro_fg" />
+                android:src="@drawable/ic_vyro_fg"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/widget_title_square"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="VYRO 6.0"
+                android:text="VYRO Music"
                 android:textColor="#FFFFFFFF"
                 android:textStyle="bold"
-                android:textSize="13sp"
-                android:shadowColor="#CC000000"
+                android:textSize="14sp"
+                android:shadowColor="#EE000000"
                 android:shadowDx="0"
                 android:shadowDy="2"
-                android:shadowRadius="4"
+                android:shadowRadius="5"
                 android:singleLine="true"
                 android:ellipsize="end" />
 
@@ -225,40 +235,43 @@ File(layoutDir, "vyro_widget.xml").writeText(
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:text="Mohamed Tarek"
-                android:textColor="#FFA0A3AD"
+                android:textColor="#FFE0E2EC"
                 android:textSize="11sp"
-                android:shadowColor="#CC000000"
+                android:shadowColor="#EE000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
-                android:shadowRadius="3"
+                android:shadowRadius="4"
                 android:singleLine="true"
                 android:ellipsize="end" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="6dp"
                 android:orientation="horizontal"
+                android:layoutDirection="ltr"
                 android:gravity="center">
 
                 <ImageButton
                     android:id="@+id/widget_prev_square"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
                     android:background="@android:color/transparent"
                     android:src="@android:drawable/ic_media_previous" />
 
                 <ImageButton
                     android:id="@+id/widget_play_square"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp"
                     android:background="@android:color/transparent"
                     android:src="@android:drawable/ic_media_play" />
 
                 <ImageButton
                     android:id="@+id/widget_next_square"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
                     android:background="@android:color/transparent"
                     android:src="@android:drawable/ic_media_next" />
             </LinearLayout>
@@ -285,7 +298,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.0.3_TITAN")
+    archivesName.set("VYRO_MUSIC_6.0.4_TITAN")
 }
 
 android {
@@ -296,8 +309,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "6.0.3-TITAN"
+        versionCode = 23
+        versionName = "6.0.4-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")

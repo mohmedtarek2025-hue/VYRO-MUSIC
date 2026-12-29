@@ -53,7 +53,7 @@ object VyroDspController {
         VyroAudioPreset("deep_bass", "بيز عميق", "Deep Bass", listOf(0.95f, 0.60f, 0.0f, -0.10f, 0.15f), 90, 25, 20, 0, 15),
         VyroAudioPreset("luxury", "صوت فخم", "Luxury Tone", listOf(0.35f, 0.20f, 0.05f, 0.30f, 0.55f), 45, 55, 85, 30, 10),
         VyroAudioPreset("cinema", "سينما", "Cinema", listOf(0.60f, 0.25f, 0.10f, 0.40f, 0.75f), 65, 80, 50, 35, 20),
-        VyroAudioPreset("vocal", "صوت بشري واضح", "Vocal Clarity", listOf(-0.20f, 0.10f, 0.65f, 0.55f, 0.20f), 10, 20, 25, 85, 10),
+        VyroAudioPreset("vocal", "وضوح الصوت", "Vocal Clarity", listOf(-0.20f, 0.10f, 0.65f, 0.55f, 0.20f), 10, 20, 25, 85, 10),
         VyroAudioPreset("electronic", "إلكتروني", "Electronic", listOf(0.75f, 0.40f, -0.15f, 0.45f, 0.85f), 70, 60, 45, 10, 20),
         VyroAudioPreset("live", "حفلة حية 8D", "Live Hall 8D", listOf(0.45f, 0.20f, 0.15f, 0.45f, 0.60f), 50, 90, 40, 25, 15, enable8D = true),
         VyroAudioPreset("night", "هادئ ليلي", "Late Night", listOf(0.20f, 0.10f, -0.15f, -0.10f, 0.15f), 25, 30, 50, 20, 0),

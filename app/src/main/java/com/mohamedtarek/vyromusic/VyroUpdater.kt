@@ -17,8 +17,8 @@ object VyroUpdater {
     private const val REPO_API = "https://api.github.com/repos/mohmedtarek2025-hue/VYRO-MUSIC/releases/latest"
 
     fun currentVersionName(context: Context): String = runCatching {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.3-TITAN"
-    }.getOrDefault("6.0.3-TITAN")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.4-TITAN"
+    }.getOrDefault("6.0.4-TITAN")
 
     private fun isNewerVersion(current: String, remote: String): Boolean {
         val curNums = current.removePrefix("v").substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
@@ -32,11 +32,11 @@ object VyroUpdater {
 
     suspend fun checkForUpdate(context: Context): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url(REPO_API).header("User-Agent", "VYRO-Music-6.0.3").get().build()
+            val req = Request.Builder().url(REPO_API).header("User-Agent", "VYRO-Music-6.0.4").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("GitHub error (${resp.code})")
                 val json = JSONObject(resp.body?.string() ?: "{}")
-                val tag = json.optString("tag_name", "v6.0.3-TITAN")
+                val tag = json.optString("tag_name", "v6.0.4-TITAN")
                 val notes = json.optString("body", "VYRO Music Update")
                 val assets = json.optJSONArray("assets")
                 var apkUrl = ""
@@ -55,7 +55,7 @@ object VyroUpdater {
         runCatching {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(dir, "vyro_update.apk")
-            val req = Request.Builder().url(apkUrl).header("User-Agent", "VYRO-Music-6.0.3").get().build()
+            val req = Request.Builder().url(apkUrl).header("User-Agent", "VYRO-Music-6.0.4").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("Download failed (${resp.code})")
                 val body = resp.body ?: throw IllegalStateException("Empty body")
