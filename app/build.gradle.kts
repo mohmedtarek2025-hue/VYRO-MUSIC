@@ -298,7 +298,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.0.4_TITAN")
+    archivesName.set("VYRO_MUSIC_6.0.5_TITAN")
 }
 
 android {
@@ -309,8 +309,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "6.0.4-TITAN"
+        versionCode = 24
+        versionName = "6.0.5-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")
@@ -328,6 +328,8 @@ android {
 
     buildTypes {
         debug {
+            isDebuggable = false
+            isMinifyEnabled = false
             if (fixedKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("vyroFixed")
             }
@@ -354,7 +356,8 @@ android {
         freeCompilerArgs += listOf(
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
             "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
-            "-opt-in=androidx.media3.common.util.UnstableApi"
+            "-opt-in=androidx.media3.common.util.UnstableApi",
+            "-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi"
         )
     }
 

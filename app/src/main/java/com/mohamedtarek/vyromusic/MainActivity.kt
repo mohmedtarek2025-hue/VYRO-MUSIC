@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
+        requestMaxRefreshRate()
 
         VyroPlayerHost.initPrefs(this)
         VyroCloudManager.checkExistingSignIn(this)
@@ -98,6 +100,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             VyroTheme {
                 VyroAppRoot(initialOpenSettings = startOpenUpdates, onExitApp = { finish() })
+            }
+        }
+    }
+
+    private fun requestMaxRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = bestMode.modeId
+                window.attributes = lp
             }
         }
     }
@@ -144,7 +161,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
     val queue by VyroPlayerHost.queue.collectAsState()
     val currentTrack by VyroPlayerHost.currentTrack.collectAsState()
     val isPlaying by VyroPlayerHost.isPlaying.collectAsState()
-    val positionMs by VyroPlayerHost.positionMs.collectAsState()
     val accentColor by VyroPlayerHost.accentColor.collectAsState()
     val secondaryColor by VyroPlayerHost.secondaryColor.collectAsState()
     val cloudState by VyroCloudManager.state.collectAsState()
@@ -595,7 +611,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
             // LRCLIB Dynamic Synced Karaoke Lyrics
             lyricsTrack?.let { tr ->
                 DynamicSyncedLyricsOverlay(
-                    track = tr, positionMs = positionMs, accent = accentColor, isAr = isAr,
+                    track = tr, accent = accentColor, isAr = isAr,
                     onSeekTo = { VyroPlayerHost.seekTo(it) },
                     onShowInfo = { t, d -> infoPopup = t to d },
                     onClose = { lyricsTrack = null }
@@ -607,7 +623,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
                 RingtoneCutterDialog(
                     track = tr, isAr = isAr,
                     onPreviewStart = { startMs -> VyroPlayerHost.playTrack(context, tr, visibleTracks, seekToMs = startMs) },
-                    onSaved = { VyroPlayerHost.scanDeviceAudio(context) },
+                    onSaved = { VyroPlayerHost.scanDeviceAudio(context, force = true) },
                     onShowInfo = { t, d -> infoPopup = t to d },
                     onDismiss = { cutterTrack = null }
                 )
@@ -668,6 +684,9 @@ private fun VyroHomeMusicScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     var trackForMenu by remember { mutableStateOf<AudioTrack?>(null) }
     var trackForInfo by remember { mutableStateOf<AudioTrack?>(null) }
+    val listState = rememberLazyListState()
+    val groupedFolders = remember(tracks) { tracks.groupBy { it.folderName }.entries.sortedByDescending { it.value.size } }
+    val groupedArtists = remember(tracks) { tracks.groupBy { it.artist }.entries.sortedByDescending { it.value.size } }
 
     val recentIds = remember(statsRefresh) { VyroPrefs.getRecentIds(context) }
     val playCounts = remember(statsRefresh) { VyroPrefs.getPlayCounts(context) }
@@ -691,9 +710,10 @@ private fun VyroHomeMusicScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 195.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. EXACT HERO BANNER CARD ("Your Music / Your World" + Flowing Wave + White Play Circle!)
         if (searchQuery.isBlank() && filter == LibraryFilter.ALL && selectedSubGroup == null) {
@@ -847,8 +867,7 @@ private fun VyroHomeMusicScreen(
                 }
             }
         } else if (filter == LibraryFilter.FOLDERS && selectedSubGroup == null) {
-            val folders = tracks.groupBy { it.folderName }.entries.sortedByDescending { it.value.size }
-            items(folders, key = { it.key }) { (folder, list) ->
+            items(groupedFolders, key = { it.key }, contentType = { "group_row" }) { (folder, list) ->
                 VyroTonalCard(modifier = Modifier.fillMaxWidth(), onClick = { onSelectSubGroup(folder) }) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Rounded.Folder, contentDescription = null, tint = VyroColors.Secondary)
@@ -860,8 +879,7 @@ private fun VyroHomeMusicScreen(
                 }
             }
         } else if (filter == LibraryFilter.ARTISTS && selectedSubGroup == null) {
-            val artists = tracks.groupBy { it.artist }.entries.sortedByDescending { it.value.size }
-            items(artists, key = { it.key }) { (artist, list) ->
+            items(groupedArtists, key = { it.key }, contentType = { "group_row" }) { (artist, list) ->
                 VyroTonalCard(modifier = Modifier.fillMaxWidth(), onClick = { onSelectSubGroup(artist) }) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Rounded.Person, contentDescription = null, tint = VyroColors.Rose)
@@ -883,31 +901,16 @@ private fun VyroHomeMusicScreen(
                 }
             }
 
-            // Clean Borderless Songs List
-            items(displayedTracks, key = { it.id }) { track ->
-                val isCurrent = currentTrack?.id == track.id
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isCurrent) VyroColors.Primary.copy(alpha = 0.16f) else Color.Transparent)
-                        .clickable { VyroPlayerHost.playTrack(context, track, displayedTracks) }
-                        .padding(horizontal = 4.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TrackArtworkImage(track = track, modifier = Modifier.size(52.dp), cornerRadius = 13.dp, iconSize = 22.dp)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(track.title, color = if (isCurrent) VyroColors.PrimarySoft else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${track.artist} • ${formatDuration(track.durationMs)}", color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = { onToggleFavorite(track.id) }) {
-                        Icon(if (track.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = "Favorite", tint = if (track.id in favorites) VyroColors.Rose else VyroColors.TextSecondary.copy(alpha = 0.65f), modifier = Modifier.size(20.dp))
-                    }
-                    IconButton(onClick = { trackForMenu = track }) {
-                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Options", tint = VyroColors.TextSecondary, modifier = Modifier.size(22.dp))
-                    }
-                }
+            // High-Performance 90Hz/120Hz Borderless Songs List
+            items(displayedTracks, key = { it.id }, contentType = { "track_row" }) { track ->
+                SongTrackRow(
+                    track = track,
+                    isCurrent = currentTrack?.id == track.id,
+                    isFavorite = track.id in favorites,
+                    onClick = { VyroPlayerHost.playTrack(context, track, displayedTracks) },
+                    onToggleFavorite = { onToggleFavorite(track.id) },
+                    onOpenMenu = { trackForMenu = track }
+                )
             }
         }
     }
@@ -982,6 +985,75 @@ private fun VyroHomeMusicScreen(
             },
             confirmButton = { TextButton(onClick = { trackForInfo = null }) { Text(if (isAr) "إغلاق" else "Close", color = VyroColors.PrimarySoft) } }
         )
+    }
+}
+
+private val SongRowShape = RoundedCornerShape(16.dp)
+private val SongRowActiveBg = VyroColors.Primary.copy(alpha = 0.16f)
+private val UnfavIconTint = VyroColors.TextSecondary.copy(alpha = 0.65f)
+
+@Composable
+private fun SongTrackRow(
+    track: AudioTrack,
+    isCurrent: Boolean,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenMenu: () -> Unit
+) {
+    val subtitle = remember(track.id, track.artist, track.durationMs) {
+        "${track.artist} • ${formatDuration(track.durationMs)}"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SongRowShape)
+            .background(if (isCurrent) SongRowActiveBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        TrackArtworkImage(
+            track = track,
+            modifier = Modifier.size(52.dp),
+            cornerRadius = 13.dp,
+            iconSize = 22.dp,
+            highRes = false
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = track.title,
+                color = if (isCurrent) VyroColors.PrimarySoft else Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = VyroColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = "Favorite",
+                tint = if (isFavorite) VyroColors.Rose else UnfavIconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        IconButton(onClick = onOpenMenu) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "Options",
+                tint = VyroColors.TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }
 
@@ -1071,8 +1143,6 @@ private fun VyroNowPlayingOverlay(
     val queue by VyroPlayerHost.queue.collectAsState()
     val currentIndex by VyroPlayerHost.currentIndex.collectAsState()
     val isPlaying by VyroPlayerHost.isPlaying.collectAsState()
-    val positionMs by VyroPlayerHost.positionMs.collectAsState()
-    val durationMs by VyroPlayerHost.durationMs.collectAsState()
     val shuffle by VyroPlayerHost.shuffleEnabled.collectAsState()
     val repeat by VyroPlayerHost.repeatMode.collectAsState()
     val accent by VyroPlayerHost.accentColor.collectAsState()
@@ -1092,7 +1162,6 @@ private fun VyroNowPlayingOverlay(
 
     var dragOffsetY by remember { mutableStateOf(0f) }
     var showOverflow by remember { mutableStateOf(false) }
-    val safeDuration = durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     val is8DActive = remember(dspVer) { VyroDspController.spatial8DEnabled }
 
     Box(
@@ -1185,7 +1254,8 @@ private fun VyroNowPlayingOverlay(
                                     .fillMaxHeight(0.92f)
                                     .aspectRatio(1f, matchHeightConstraintsFirst = true),
                                 cornerRadius = 24.dp,
-                                iconSize = 82.dp
+                                iconSize = 82.dp,
+                                highRes = true
                             )
                         }
                     }
@@ -1205,16 +1275,7 @@ private fun VyroNowPlayingOverlay(
             // Strictly LTR Seekbar + Transport Row with generous breathing room
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Slider(
-                        value = positionMs.coerceIn(0L, safeDuration).toFloat(),
-                        onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
-                        valueRange = 0f..safeDuration.toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = VyroColors.Primary, inactiveTrackColor = Color(0x33FFFFFF))
-                    )
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
-                        Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
-                    }
+                    NowPlayingSeekSection(fallbackDurationMs = track.durationMs)
 
                     Spacer(Modifier.height(10.dp))
 
@@ -1274,6 +1335,24 @@ private fun VyroNowPlayingOverlay(
 }
 
 @Composable
+private fun NowPlayingSeekSection(fallbackDurationMs: Long) {
+    val positionMs by VyroPlayerHost.positionMs.collectAsState()
+    val durationMs by VyroPlayerHost.durationMs.collectAsState()
+    val safeDuration = durationMs.coerceAtLeast(fallbackDurationMs).coerceAtLeast(1L)
+
+    Slider(
+        value = positionMs.coerceIn(0L, safeDuration).toFloat(),
+        onValueChange = { VyroPlayerHost.seekTo(it.toLong()) },
+        valueRange = 0f..safeDuration.toFloat(),
+        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = VyroColors.Primary, inactiveTrackColor = Color(0x33FFFFFF))
+    )
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatDuration(positionMs), color = VyroColors.TextSecondary, fontSize = 12.sp)
+        Text(formatDuration(safeDuration), color = VyroColors.TextSecondary, fontSize = 12.sp)
+    }
+}
+
+@Composable
 private fun NowPlayingActionTile(icon: ImageVector, label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Column(
         modifier = modifier
@@ -1308,7 +1387,7 @@ private fun VyroUpNextSheet(
                 color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 12.dp)
             )
             LazyColumn(modifier = Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(queue, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                itemsIndexed(queue, key = { idx, t -> "${t.id}_$idx" }, contentType = { _, _ -> "queue_row" }) { idx, track ->
                     val active = track.id == currentTrackId
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -1574,7 +1653,7 @@ private fun CarModeOverlay(context: Context, isAr: Boolean, track: AudioTrack, i
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                TrackArtworkImage(track = track, modifier = Modifier.size(200.dp), cornerRadius = 26.dp, iconSize = 72.dp)
+                TrackArtworkImage(track = track, modifier = Modifier.size(200.dp), cornerRadius = 26.dp, iconSize = 72.dp, highRes = true)
                 Text(track.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = VyroColors.TextSecondary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

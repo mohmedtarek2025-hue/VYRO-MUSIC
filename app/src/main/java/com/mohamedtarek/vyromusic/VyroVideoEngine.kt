@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -62,7 +64,9 @@ import java.io.File
 object VyroVideoLibrary {
     private val _videos = MutableStateFlow<List<VideoItem>>(emptyList())
     val videos: StateFlow<List<VideoItem>> = _videos.asStateFlow()
-    private val thumbCache = LruCache<Long, Bitmap>(60)
+    private val thumbImgCache = LruCache<Long, ImageBitmap>(90)
+    private val thumbDispatcher = Dispatchers.IO.limitedParallelism(2)
+    fun getCachedThumb(videoId: Long): ImageBitmap? = thumbImgCache.get(videoId)
 
     suspend fun scanDeviceVideos(context: Context) = withContext(Dispatchers.IO) {
         val list = mutableListOf<VideoItem>()
@@ -114,19 +118,21 @@ object VyroVideoLibrary {
         _videos.value = list
     }
 
-    suspend fun loadThumbnail(context: Context, video: VideoItem): Bitmap? {
-        thumbCache.get(video.id)?.let { return it }
-        return withContext(Dispatchers.IO) {
+    suspend fun loadThumbnailImage(context: Context, video: VideoItem): ImageBitmap? {
+        thumbImgCache.get(video.id)?.let { return it }
+        return withContext(thumbDispatcher) {
+            thumbImgCache.get(video.id)?.let { return@withContext it }
             val bmp = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    context.contentResolver.loadThumbnail(Uri.parse(video.uriString), Size(540, 320), null)
+                    context.contentResolver.loadThumbnail(Uri.parse(video.uriString), Size(320, 190), null)
                 } else {
                     @Suppress("DEPRECATION")
                     MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, video.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
                 }
             }.getOrNull()
-            if (bmp != null) thumbCache.put(video.id, bmp)
-            bmp
+            val img = bmp?.asImageBitmap()
+            if (img != null) thumbImgCache.put(video.id, img)
+            img
         }
     }
 }
@@ -209,7 +215,7 @@ fun VyroVideosScreen(
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { video ->
+            items(filtered, key = { it.id }, contentType = { "video_row" }) { video ->
                 VideoRowClean(video = video, onClick = { onOpenVideo(video) }, onBackgroundAudio = { onPlayBackgroundAudio(video) })
             }
         }
@@ -219,12 +225,12 @@ fun VyroVideosScreen(
 @Composable
 private fun FeaturedVideoCard(video: VideoItem, progressRatio: Float, onClick: () -> Unit) {
     val context = LocalContext.current
-    var thumb by remember(video.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(video.id) { thumb = VyroVideoLibrary.loadThumbnail(context, video) }
+    var thumb by remember(video.id) { mutableStateOf(VyroVideoLibrary.getCachedThumb(video.id)) }
+    LaunchedEffect(video.id) { if (thumb == null) thumb = VyroVideoLibrary.loadThumbnailImage(context, video) }
 
     VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp, onClick = onClick) {
         Box(modifier = Modifier.fillMaxWidth().height(185.dp).background(VyroColors.Surface2), contentAlignment = Alignment.Center) {
-            if (thumb != null) Image(bitmap = thumb!!.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (thumb != null) Image(bitmap = thumb!!, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             Box(modifier = Modifier.fillMaxSize().background(Color(0x4A000000)))
             Box(modifier = Modifier.size(56.dp).clip(CircleShape).background(Color(0xBB090A0F)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
@@ -245,12 +251,12 @@ private fun FeaturedVideoCard(video: VideoItem, progressRatio: Float, onClick: (
 @Composable
 private fun VideoRowClean(video: VideoItem, onClick: () -> Unit, onBackgroundAudio: () -> Unit) {
     val context = LocalContext.current
-    var thumb by remember(video.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(video.id) { thumb = VyroVideoLibrary.loadThumbnail(context, video) }
+    var thumb by remember(video.id) { mutableStateOf(VyroVideoLibrary.getCachedThumb(video.id)) }
+    LaunchedEffect(video.id) { if (thumb == null) thumb = VyroVideoLibrary.loadThumbnailImage(context, video) }
 
     Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(modifier = Modifier.width(118.dp).height(70.dp).clip(RoundedCornerShape(14.dp)).background(VyroColors.Surface2), contentAlignment = Alignment.Center) {
-            if (thumb != null) Image(bitmap = thumb!!.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (thumb != null) Image(bitmap = thumb!!, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             else Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(28.dp))
             Box(modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 2.dp)) {
                 Text(formatDuration(video.durationMs), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)

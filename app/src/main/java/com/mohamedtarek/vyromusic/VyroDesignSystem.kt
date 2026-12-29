@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -89,35 +90,44 @@ fun VyroTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = VyroDarkColorScheme, content = content)
 }
 
+private val ArtworkPlaceholderBrush = Brush.linearGradient(listOf(Color(0xFF2B1F4E), VyroColors.Surface))
+private val WallpaperScrimBrush = Brush.verticalGradient(listOf(Color(0x45090A0F), Color(0x66090A0F), Color(0xE0090A0F)))
+
+/**
+ * Dual-Tier Zero-Jank Artwork Cache:
+ * - Tier 1 (List / Mini-Player): 144px ImageBitmap cached directly in RAM (220 items),
+ *   decoded on a 2-thread IO limiter so fast 90Hz/120Hz scrolling never drops frames or spikes GC.
+ * - Tier 2 (Now Playing / Car Mode / Widget): 512px crisp cover cached separately (20 items).
+ */
 object VyroArtworkCache {
-    private val bmpCache = LruCache<Long, Bitmap>(90)
+    private val thumbImageCache = LruCache<Long, ImageBitmap>(220)
+    private val fullBmpCache = LruCache<Long, Bitmap>(20)
+    private val fullImageCache = LruCache<Long, ImageBitmap>(20)
     private val missingIds = mutableSetOf<Long>()
     private val colorCache = LruCache<Long, Pair<Color, Color>>(120)
+    private val thumbDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private val fullDispatcher = Dispatchers.IO.limitedParallelism(2)
 
     fun clear() {
-        bmpCache.evictAll()
+        thumbImageCache.evictAll()
+        fullBmpCache.evictAll()
+        fullImageCache.evictAll()
         synchronized(missingIds) { missingIds.clear() }
         colorCache.evictAll()
     }
 
-    fun getCached(trackId: Long): Bitmap? = bmpCache.get(trackId)
+    fun getCached(trackId: Long): Bitmap? = fullBmpCache.get(trackId)
+    fun getCachedThumbImage(trackId: Long): ImageBitmap? = thumbImageCache.get(trackId)
+    fun getCachedFullImage(trackId: Long): ImageBitmap? = fullImageCache.get(trackId)
 
     fun loadTrackBitmapSync(context: Context, trackId: Long, uriString: String, filePath: String?, maxDim: Int = 512): Bitmap? {
-        if (trackId > 0L) bmpCache.get(trackId)?.let { return it }
+        if (trackId > 0L) fullBmpCache.get(trackId)?.let { return it }
         if (uriString.isBlank() || uriString.startsWith("http")) return null
-        var result: Bitmap? = null
-        val mmr = MediaMetadataRetriever()
-        try {
-            if (!filePath.isNullOrBlank() && File(filePath).exists()) mmr.setDataSource(filePath)
-            else mmr.setDataSource(context, Uri.parse(uriString))
-            val pic = mmr.embeddedPicture
-            if (pic != null && pic.isNotEmpty()) result = decodeSampledBitmap(pic, maxDim)
-        } catch (_: Throwable) {
-        } finally { runCatching { mmr.release() } }
-        if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching { result = context.contentResolver.loadThumbnail(Uri.parse(uriString), Size(maxDim, maxDim), null) }
+        val result = decodeRawCoverBitmap(context, uriString, filePath, maxDim)
+        if (result != null && trackId > 0L) {
+            fullBmpCache.put(trackId, result)
+            fullImageCache.put(trackId, result.asImageBitmap())
         }
-        if (result != null && trackId > 0L) bmpCache.put(trackId, result)
         return result
     }
 
@@ -130,37 +140,65 @@ object VyroArtworkCache {
         }.getOrNull()
     }
 
-    suspend fun loadTrackBitmap(context: Context, track: AudioTrack, maxDim: Int = 512): Bitmap? {
+    suspend fun loadThumbImage(context: Context, track: AudioTrack): ImageBitmap? {
         if (track.isCloud) return null
-        bmpCache.get(track.id)?.let { return it }
+        thumbImageCache.get(track.id)?.let { return it }
         synchronized(missingIds) { if (track.id in missingIds) return null }
 
-        val loaded = withContext(Dispatchers.IO) {
-            var result: Bitmap? = null
-            val mmr = MediaMetadataRetriever()
-            try {
-                if (!track.filePath.isNullOrBlank() && File(track.filePath).exists()) mmr.setDataSource(track.filePath)
-                else mmr.setDataSource(context, Uri.parse(track.uriString))
-                val pic = mmr.embeddedPicture
-                if (pic != null && pic.isNotEmpty()) result = decodeSampledBitmap(pic, maxDim)
-            } catch (_: Throwable) {
-            } finally { runCatching { mmr.release() } }
-
-            if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { result = context.contentResolver.loadThumbnail(Uri.parse(track.uriString), Size(maxDim, maxDim), null) }
-            }
-            result
+        val img = withContext(thumbDispatcher) {
+            thumbImageCache.get(track.id)?.let { return@withContext it }
+            val bmp = decodeRawCoverBitmap(context, track.uriString, track.filePath, 144)
+            bmp?.asImageBitmap()
         }
-        if (loaded != null) bmpCache.put(track.id, loaded)
-        else synchronized(missingIds) { missingIds.add(track.id) }
-        return loaded
+        if (img != null) {
+            thumbImageCache.put(track.id, img)
+        } else {
+            synchronized(missingIds) { missingIds.add(track.id) }
+        }
+        return img
+    }
+
+    suspend fun loadFullImage(context: Context, track: AudioTrack): ImageBitmap? {
+        if (track.isCloud) return null
+        fullImageCache.get(track.id)?.let { return it }
+        synchronized(missingIds) { if (track.id in missingIds) return null }
+
+        val pair = withContext(fullDispatcher) {
+            fullImageCache.get(track.id)?.let { return@withContext Pair<Bitmap?, ImageBitmap>(null, it) }
+            val bmp = decodeRawCoverBitmap(context, track.uriString, track.filePath, 512)
+            if (bmp != null) Pair(bmp, bmp.asImageBitmap()) else null
+        }
+        if (pair != null) {
+            pair.first?.let { fullBmpCache.put(track.id, it) }
+            fullImageCache.put(track.id, pair.second)
+            return pair.second
+        } else {
+            synchronized(missingIds) { missingIds.add(track.id) }
+            return null
+        }
+    }
+
+    suspend fun prewarmThumbnails(context: Context, tracks: List<AudioTrack>) {
+        withContext(thumbDispatcher) {
+            for (t in tracks) {
+                if (t.isCloud) continue
+                if (thumbImageCache.get(t.id) != null) continue
+                val isMissing = synchronized(missingIds) { t.id in missingIds }
+                if (isMissing) continue
+                val bmp = decodeRawCoverBitmap(context, t.uriString, t.filePath, 144)
+                if (bmp != null) thumbImageCache.put(t.id, bmp.asImageBitmap())
+                else synchronized(missingIds) { missingIds.add(t.id) }
+            }
+        }
     }
 
     suspend fun loadTrackColors(context: Context, track: AudioTrack?): Pair<Color, Color> {
         if (track == null) return VyroColors.Primary to Color(0xFF1A1538)
         colorCache.get(track.id)?.let { return it }
-        val bmp = loadTrackBitmap(context, track, maxDim = 256) ?: return VyroColors.Primary to Color(0xFF1A1538)
-        val pair = withContext(Dispatchers.IO) {
+        val bmp = withContext(fullDispatcher) {
+            fullBmpCache.get(track.id) ?: decodeRawCoverBitmap(context, track.uriString, track.filePath, 180)
+        } ?: return VyroColors.Primary to Color(0xFF1A1538)
+        val pair = withContext(fullDispatcher) {
             runCatching {
                 val p = Palette.from(bmp).generate()
                 val c1 = p.getVibrantColor(p.getMutedColor(0xFF8A5CF6.toInt()))
@@ -172,12 +210,34 @@ object VyroArtworkCache {
         return pair
     }
 
+    private fun decodeRawCoverBitmap(context: Context, uriString: String, filePath: String?, maxDim: Int): Bitmap? {
+        var result: Bitmap? = null
+        val mmr = MediaMetadataRetriever()
+        try {
+            if (!filePath.isNullOrBlank() && File(filePath).exists()) mmr.setDataSource(filePath)
+            else mmr.setDataSource(context, Uri.parse(uriString))
+            val pic = mmr.embeddedPicture
+            if (pic != null && pic.isNotEmpty()) result = decodeSampledBitmap(pic, maxDim)
+        } catch (_: Throwable) {
+        } finally { runCatching { mmr.release() } }
+
+        if (result == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { result = context.contentResolver.loadThumbnail(Uri.parse(uriString), Size(maxDim, maxDim), null) }
+        }
+        return result
+    }
+
     private fun decodeSampledBitmap(bytes: ByteArray, reqSize: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         var sample = 1
-        while (opts.outWidth / sample > reqSize * 2 || opts.outHeight / sample > reqSize * 2) sample *= 2
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+        while (opts.outWidth / sample > reqSize && opts.outHeight / sample > reqSize) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample.coerceAtLeast(1)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 }
@@ -187,25 +247,52 @@ fun TrackArtworkImage(
     track: AudioTrack,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
-    iconSize: Dp = 26.dp
+    iconSize: Dp = 26.dp,
+    highRes: Boolean = false
 ) {
     val context = LocalContext.current
-    var bmp by remember(track.id) { mutableStateOf(VyroArtworkCache.getCached(track.id)) }
-    LaunchedEffect(track.id) { if (bmp == null) bmp = VyroArtworkCache.loadTrackBitmap(context, track) }
-
-    val shape = RoundedCornerShape(cornerRadius)
-    key(track.id) {
-        Box(
-            modifier = modifier
-                .clip(shape)
-                .background(Brush.linearGradient(listOf(Color(0xFF2B1F4E), VyroColors.Surface))),
-            contentAlignment = Alignment.Center
-        ) {
-            if (bmp != null) {
-                Image(bitmap = bmp!!.asImageBitmap(), contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    var img by remember(track.id, highRes) {
+        mutableStateOf(
+            if (highRes) {
+                VyroArtworkCache.getCachedFullImage(track.id) ?: VyroArtworkCache.getCachedThumbImage(track.id)
             } else {
-                Icon(if (track.isCloud) Icons.Rounded.Cloud else Icons.Rounded.MusicNote, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(iconSize))
+                VyroArtworkCache.getCachedThumbImage(track.id)
             }
+        )
+    }
+
+    LaunchedEffect(track.id, highRes) {
+        if (highRes) {
+            if (VyroArtworkCache.getCachedFullImage(track.id) == null) {
+                VyroArtworkCache.loadFullImage(context, track)?.let { img = it }
+            }
+        } else if (img == null) {
+            img = VyroArtworkCache.loadThumbImage(context, track)
+        }
+    }
+
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(ArtworkPlaceholderBrush),
+        contentAlignment = Alignment.Center
+    ) {
+        val loaded = img
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = if (track.isCloud) Icons.Rounded.Cloud else Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = VyroColors.PrimarySoft,
+                modifier = Modifier.size(iconSize)
+            )
         }
     }
 }
@@ -217,9 +304,6 @@ fun VyroWallpaperBackdrop(
     secondaryColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val animAccent by animateColorAsState(accentColor, tween(700), label = "wpAccent")
-    val animSecondary by animateColorAsState(secondaryColor, tween(700), label = "wpSec")
-
     Box(modifier = modifier.fillMaxSize().background(VyroColors.Background)) {
         val resId = wallpaper.drawableRes
         if (resId != null) {
@@ -229,12 +313,10 @@ fun VyroWallpaperBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(listOf(Color(0x45090A0F), Color(0x66090A0F), Color(0xE0090A0F)))
-                )
-            )
+            Box(modifier = Modifier.fillMaxSize().background(WallpaperScrimBrush))
         } else if (wallpaper == VyroWallpaper.DYNAMIC_GLOW) {
+            val animAccent by animateColorAsState(accentColor, tween(700), label = "wpAccent")
+            val animSecondary by animateColorAsState(secondaryColor, tween(700), label = "wpSec")
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(listOf(animAccent.copy(alpha = 0.45f), animSecondary.copy(alpha = 0.25f), VyroColors.Background))

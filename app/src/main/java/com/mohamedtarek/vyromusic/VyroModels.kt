@@ -1,11 +1,13 @@
 package com.mohamedtarek.vyromusic
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
+@Immutable
 data class AudioTrack(
     val id: Long,
     val title: String,
@@ -21,6 +23,7 @@ data class AudioTrack(
     val cloudFileId: String? = null
 )
 
+@Immutable
 data class VideoItem(
     val id: Long,
     val title: String,
@@ -34,12 +37,14 @@ data class VideoItem(
     val dateAdded: Long
 )
 
+@Immutable
 data class VyroPlaylist(
     val id: String,
     val name: String,
     val trackIds: List<Long>
 )
 
+@Immutable
 data class CloudTrackItem(
     val id: String,
     val name: String,
@@ -48,12 +53,14 @@ data class CloudTrackItem(
     val modifiedTime: String
 )
 
+@Immutable
 data class CloudUser(
     val displayName: String,
     val email: String,
     val photoUrl: String?
 )
 
+@Immutable
 data class DriveStorageQuota(
     val usedBytes: Long,
     val limitBytes: Long
@@ -404,7 +411,7 @@ object VyroPrefs {
 
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.4-TITAN")
+        root.put("version", "6.0.5-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

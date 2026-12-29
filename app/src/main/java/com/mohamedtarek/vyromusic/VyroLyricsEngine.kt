@@ -225,7 +225,6 @@ object VyroLyricsEngine {
 @Composable
 fun DynamicSyncedLyricsOverlay(
     track: AudioTrack,
-    positionMs: Long,
     accent: Color,
     isAr: Boolean,
     onSeekTo: (Long) -> Unit,
@@ -257,6 +256,7 @@ fun DynamicSyncedLyricsOverlay(
 
     LaunchedEffect(track.id) { loadLyrics(force = false) }
 
+    val positionMs by VyroPlayerHost.positionMs.collectAsState()
     val effectivePos = (positionMs + offsetMs).coerceAtLeast(0L)
     val syncedLines = lyrics?.synced.orEmpty()
     val currentIdx = remember(effectivePos, syncedLines) {

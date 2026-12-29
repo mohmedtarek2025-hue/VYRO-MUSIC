@@ -132,6 +132,7 @@ object VyroPlayerHost {
     private var pendingAction: (() -> Unit)? = null
     private var mediaObserver: ContentObserver? = null
     private var saveCounter = 0
+    private var lastScanMs = 0L
     private var playSessionStartMs = 0L
 
     private val _tracks = MutableStateFlow<List<AudioTrack>>(emptyList())
@@ -196,7 +197,7 @@ object VyroPlayerHost {
     private fun registerMediaObserver(context: Context) {
         if (mediaObserver != null) return
         val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { scanDeviceAudio(context) }
+            override fun onChange(selfChange: Boolean) { scanDeviceAudio(context, force = true) }
         }
         runCatching {
             context.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs)
@@ -252,7 +253,7 @@ object VyroPlayerHost {
         if (p.isPlaying) {
             val pos = p.currentPosition.coerceAtLeast(0L)
             val dur = p.duration.coerceAtLeast(0L)
-            _positionMs.value = pos
+            if (kotlin.math.abs(pos - _positionMs.value) >= 250L) _positionMs.value = pos
             if (dur > 0L) _durationMs.value = dur
 
             val cf = _crossfadeSec.value
@@ -283,8 +284,11 @@ object VyroPlayerHost {
         }
     }
 
-    fun scanDeviceAudio(context: Context) {
+    fun scanDeviceAudio(context: Context, force: Boolean = false) {
         appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        if (!force && _tracks.value.isNotEmpty() && (now - lastScanMs) < 8_000L) return
+        lastScanMs = now
         scope.launch(Dispatchers.IO) {
             val found = mutableListOf<AudioTrack>()
             val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -345,6 +349,9 @@ object VyroPlayerHost {
 
             val validIds = found.map { it.id }.toSet()
             _tracks.value = found
+            if (found.isNotEmpty()) {
+                scope.launch { VyroArtworkCache.prewarmThumbnails(context, found.take(24)) }
+            }
             if (_queue.value.isNotEmpty()) {
                 val cleaned = _queue.value.filter { it.isCloud || it.id < 0 || it.id in validIds }
                 _queue.value = if (cleaned.isNotEmpty()) cleaned else found
