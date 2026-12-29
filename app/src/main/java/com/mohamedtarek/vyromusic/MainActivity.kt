@@ -1063,7 +1063,7 @@ private fun VyroNowPlayingOverlay(
                         IconButton(onClick = { showOverflow = true }) {
                             Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = Color.White)
                         }
-                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }, containerColor = VyroColors.Surface) {
+                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }, modifier = Modifier.background(VyroColors.Surface)) {
                             if (!track.isCloud) {
                                 DropdownMenuItem(
                                     text = { Text(if (isAr) "قص وتعيين نغمة رنين" else "Ringtone Cutter", color = Color.White) },
