@@ -159,6 +159,12 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
     var showSettings by remember { mutableStateOf(initialOpenSettings) }
     val externalOpenUpdates by openUpdatesTrigger.collectAsState()
     LaunchedEffect(externalOpenUpdates) { if (externalOpenUpdates > 0) showSettings = true }
+    LaunchedEffect(currentTrack?.id) {
+        val ct = currentTrack
+        if (lyricsTrack != null && ct != null && lyricsTrack?.id != ct.id) {
+            lyricsTrack = ct
+        }
+    }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showSoundStudio by remember { mutableStateOf(false) }
     var showUpNextSheet by remember { mutableStateOf(false) }
@@ -326,7 +332,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 // EXACT TOP HEADER FROM SHOWCASE BOARD SCREEN 1
                 // ======================================================
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -370,32 +376,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                             focusedContainerColor = VyroColors.Surface, unfocusedContainerColor = VyroColors.Surface
                         )
                     )
-                }
-
-                // Exact Top Underlined 4-Tab Bar (Music • Videos • Cloud • Devices)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    VyroTab.entries.forEach { tab ->
-                        val active = tab == selectedTab
-                        Column(
-                            modifier = Modifier.clickable { selectedTab = tab; librarySubGroup = null }.padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = tab.label(isAr),
-                                color = if (active) Color.White else VyroColors.TextSecondary,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier.width(44.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp))
-                                    .background(if (active) VyroColors.Primary else Color.Transparent)
-                            )
-                        }
-                    }
                 }
 
                 if (!hasMediaPermission) {
@@ -530,12 +510,21 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 }
             }
 
-            // Bottom Mini-Player + Floating 4-Tab Nav Bar (exact Showcase Board Screen 1!)
+            // Bottom Mini-Player + Floating 4-Tab Nav Bar with 100% solid OLED floor behind system nav bar
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC090A0F), Color(0xFA090A0F))))
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Transparent,
+                                0.30f to Color(0xE6090A0F),
+                                0.62f to VyroColors.Background,
+                                1.00f to VyroColors.Background
+                            )
+                        )
+                    )
             ) {
                 if (currentTrack != null) {
                     VyroMiniPlayerBar(
@@ -744,6 +733,10 @@ private fun VyroHomeMusicScreen(
 
     val recentIds = remember(statsRefresh) { VyroPrefs.getRecentIds(context) }
     val playCounts = remember(statsRefresh) { VyroPrefs.getPlayCounts(context) }
+    val validTrackIds = remember(tracks) { tracks.map { it.id }.toSet() }
+    val activeFavCount = remember(favorites, validTrackIds) { favorites.count { it in validTrackIds } }
+    val activeRecentCount = remember(recentIds, validTrackIds) { recentIds.count { it in validTrackIds } }
+    val activeTopCount = remember(playCounts, validTrackIds) { playCounts.count { (id, cnt) -> cnt > 0 && id in validTrackIds } }
 
     val displayedTracks = remember(tracks, filter, sort, searchQuery, favorites, playlists, selectedSubGroup, recentIds, playCounts) {
         val base = when (filter) {
@@ -776,7 +769,7 @@ private fun VyroHomeMusicScreen(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 195.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 210.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. EXACT HERO BANNER CARD ("Your Music / Your World" + Flowing Wave + White Play Circle!)
@@ -785,7 +778,7 @@ private fun VyroHomeMusicScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(166.dp)
+                        .height(144.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .clickable {
                             if (tracks.isNotEmpty()) VyroPlayerHost.playTrack(context, tracks.random(), tracks.shuffled())
@@ -838,18 +831,25 @@ private fun VyroHomeMusicScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (isAr) "استمعت إليها مؤخراً" else "Recently Played", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = if (isAr) "عرض الكل >" else "See All >",
-                            color = VyroColors.TextSecondary, fontSize = 12.sp,
-                            modifier = Modifier.clickable { onSelectFilter(LibraryFilter.RECENT) }
-                        )
+                        Row(
+                            modifier = Modifier.clickable { onSelectFilter(LibraryFilter.RECENT) }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(text = if (isAr) "عرض الكل" else "See All", color = VyroColors.TextSecondary, fontSize = 12.sp)
+                            Icon(
+                                imageVector = if (isAr) Icons.Rounded.ChevronLeft else Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = VyroColors.TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             SmartCarouselCard(
                                 title = if (isAr) "المفضلة" else "Favorites",
-                                countText = "${favorites.size} ${if (isAr) "أغنية" else "Songs"}",
+                                countText = "$activeFavCount ${if (isAr) "أغنية" else "Songs"}",
                                 icon = Icons.Rounded.Favorite,
                                 colors = listOf(Color(0xFF8A5CF6), Color(0xFF3B1D8A)),
                                 onClick = { onSelectFilter(LibraryFilter.FAVORITES) }
@@ -858,7 +858,7 @@ private fun VyroHomeMusicScreen(
                         item {
                             SmartCarouselCard(
                                 title = if (isAr) "الأخيرة" else "Recent",
-                                countText = "${recentIds.size} ${if (isAr) "أغنية" else "Songs"}",
+                                countText = "$activeRecentCount ${if (isAr) "أغنية" else "Songs"}",
                                 icon = Icons.Rounded.History,
                                 colors = listOf(Color(0xFF00D4FF), Color(0xFF0F3554)),
                                 onClick = { onSelectFilter(LibraryFilter.RECENT) }
@@ -867,7 +867,7 @@ private fun VyroHomeMusicScreen(
                         item {
                             SmartCarouselCard(
                                 title = if (isAr) "الأكثر تشغيلاً" else "Most Played",
-                                countText = "${playCounts.size} ${if (isAr) "أغنية" else "Songs"}",
+                                countText = "$activeTopCount ${if (isAr) "أغنية" else "Songs"}",
                                 icon = Icons.Rounded.LocalFireDepartment,
                                 colors = listOf(Color(0xFFF5A623), Color(0xFF6B2D0E)),
                                 onClick = { onSelectFilter(LibraryFilter.TOP_PLAYED) }
@@ -993,6 +993,26 @@ private fun VyroHomeMusicScreen(
                         ) {
                             Icon(Icons.Rounded.Sort, contentDescription = if (isAr) "ترتيب" else "Sort", tint = VyroColors.PrimarySoft, modifier = Modifier.size(16.dp))
                             Text(sort.label(isAr), color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            if (displayedTracks.isEmpty()) {
+                item(key = "empty_tracks", contentType = "empty_state") {
+                    VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = VyroColors.TextSecondary, modifier = Modifier.size(32.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) (if (isAr) "لا توجد نتائج مطابقة للبحث" else "No matching tracks found")
+                                else (if (isAr) "لا توجد أغاني في هذا القسم بعد" else "No tracks in this section yet"),
+                                color = VyroColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
                         }
                     }
                 }
@@ -1156,12 +1176,12 @@ private fun SongTrackRow(
 
 @Composable
 private fun SmartCarouselCard(title: String, countText: String, icon: ImageVector, colors: List<Color>, onClick: () -> Unit) {
-    Column(modifier = Modifier.width(114.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.width(98.dp).clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(
-            modifier = Modifier.size(114.dp).clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(colors)),
+            modifier = Modifier.size(98.dp).clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(colors)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(40.dp))
+            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(34.dp))
         }
         Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(countText, color = VyroColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
@@ -1187,7 +1207,7 @@ private fun VyroMiniPlayerBar(
     onTogglePlay: () -> Unit,
     onOpenQueue: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -1195,21 +1215,38 @@ private fun VyroMiniPlayerBar(
             .background(VyroColors.Surface)
             .border(0.8.dp, VyroColors.Hairline, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        TrackArtworkImage(track = track, modifier = Modifier.size(44.dp), cornerRadius = 10.dp, iconSize = 20.dp)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            TrackArtworkImage(track = track, modifier = Modifier.size(44.dp), cornerRadius = 10.dp, iconSize = 20.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.artist, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onTogglePlay) {
+                Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(26.dp))
+            }
+            IconButton(onClick = onOpenQueue) {
+                Icon(Icons.Rounded.QueueMusic, contentDescription = "Up Next", tint = VyroColors.TextSecondary, modifier = Modifier.size(24.dp))
+            }
         }
-        IconButton(onClick = onTogglePlay) {
-            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(26.dp))
-        }
-        IconButton(onClick = onOpenQueue) {
-            Icon(Icons.Rounded.QueueMusic, contentDescription = "Up Next", tint = VyroColors.TextSecondary, modifier = Modifier.size(24.dp))
-        }
+        MiniPlayerProgressLine(fallbackDurationMs = track.durationMs)
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressLine(fallbackDurationMs: Long) {
+    val pos by VyroPlayerHost.positionMs.collectAsState()
+    val dur by VyroPlayerHost.durationMs.collectAsState()
+    val safeDur = dur.coerceAtLeast(fallbackDurationMs).coerceAtLeast(1L)
+    val ratio = (pos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(Color(0x1EFFFFFF))) {
+        Box(modifier = Modifier.fillMaxWidth(ratio).fillMaxHeight().background(VyroColors.GradientVioletCyan))
     }
 }
 

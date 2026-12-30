@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -69,6 +70,7 @@ data class LyricsData(val synced: List<LyricLine>, val plain: String, val rawLrc
 
 object VyroLyricsEngine {
     private val lrcRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+    private val offsetTagRegex = Regex("\\[offset\\s*:\\s*([+-]?\\d+)\\]", RegexOption.IGNORE_CASE)
     private val arabicRegex = Regex("[\\u0600-\\u06FF]")
 
     fun isArabicText(text: String): Boolean = arabicRegex.containsMatchIn(text)
@@ -84,33 +86,41 @@ object VyroLyricsEngine {
 
     fun parseLrc(rawLrc: String, totalDurationMs: Long): List<LyricLine> {
         if (rawLrc.isBlank()) return emptyList()
-        val rawPairs = mutableListOf<Pair<Long, String>>()
+        var fileOffsetMs = 0L
+        offsetTagRegex.find(rawLrc)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let {
+            fileOffsetMs = it.coerceIn(-10_000L, 10_000L)
+        }
+        // Keep ALL timestamps (including empty-text instrumental break markers) so previous lines end accurately!
+        val allEvents = mutableListOf<Pair<Long, String>>()
         rawLrc.lines().forEach { line ->
             val matches = lrcRegex.findAll(line).toList()
             if (matches.isNotEmpty()) {
                 val text = line.replace(lrcRegex, "").trim()
-                if (text.isNotEmpty()) {
-                    matches.forEach { m ->
-                        val mins = m.groupValues[1].toLongOrNull() ?: 0L
-                        val secs = m.groupValues[2].toLongOrNull() ?: 0L
-                        val fracStr = m.groupValues[3]
-                        val ms = when (fracStr.length) {
-                            1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-                            2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-                            3 -> fracStr.toLongOrNull() ?: 0L
-                            else -> 0L
-                        }
-                        rawPairs.add((mins * 60_000L + secs * 1000L + ms) to text)
+                matches.forEach { m ->
+                    val mins = m.groupValues[1].toLongOrNull() ?: 0L
+                    val secs = m.groupValues[2].toLongOrNull() ?: 0L
+                    val fracStr = m.groupValues[3]
+                    val ms = when (fracStr.length) {
+                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                        3 -> fracStr.toLongOrNull() ?: 0L
+                        else -> 0L
                     }
+                    val ts = (mins * 60_000L + secs * 1000L + ms - fileOffsetMs).coerceAtLeast(0L)
+                    allEvents.add(ts to text)
                 }
             }
         }
-        val sorted = rawPairs.sortedBy { it.first }
+        val sorted = allEvents.sortedBy { it.first }
         if (sorted.isEmpty()) return emptyList()
-        return sorted.mapIndexed { idx, (timeMs, text) ->
+        val result = mutableListOf<LyricLine>()
+        for (idx in sorted.indices) {
+            val (timeMs, text) = sorted[idx]
+            if (text.isEmpty()) continue
             val nextTime = if (idx < sorted.lastIndex) sorted[idx + 1].first else maxOf(totalDurationMs, timeMs + 4500L)
-            LyricLine(timeMs = timeMs, endTimeMs = nextTime.coerceAtLeast(timeMs + 900L), text = text)
+            result.add(LyricLine(timeMs = timeMs, endTimeMs = nextTime.coerceAtLeast(timeMs + 700L), text = text))
         }
+        return result
     }
 
     fun hasVocalElongation(text: String): Boolean =
@@ -186,10 +196,13 @@ object VyroLyricsEngine {
                     val o = arr.optJSONObject(i) ?: continue
                     val synced = o.optString("syncedLyrics", "").trim()
                     val plain = o.optString("plainLyrics", "").trim()
-                    val d = o.optLong("duration", 0L)
+                    val d = o.optDouble("duration", 0.0).toLong()
                     val diff = if (d > 0L && durSec > 0L) abs(d - durSec) else 999L
-                    if (synced.isNotBlank() && synced != "null") { if (diff < bestDiff) { bestDiff = diff; bestSynced = o } }
-                    else if (plain.isNotBlank() && plain != "null" && bestPlain == null) bestPlain = o
+                    if (synced.isNotBlank() && synced != "null") {
+                        if (diff < bestDiff) { bestDiff = diff; bestSynced = o }
+                    } else if (plain.isNotBlank() && plain != "null" && bestPlain == null) {
+                        bestPlain = o
+                    }
                 }
                 bestSynced ?: bestPlain
             }.getOrNull()
@@ -213,7 +226,7 @@ object VyroLyricsEngine {
     private fun httpGetJson(urlStr: String): String? = runCatching {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 9000; readTimeout = 10000
-            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.3 (Android)")
+            setRequestProperty("User-Agent", "VYRO-MUSIC/6.0.7 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode !in 200..299) { conn.disconnect(); return null }
@@ -235,14 +248,25 @@ fun DynamicSyncedLyricsOverlay(
     val prefs = remember { VyroPrefs.prefs(context) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val isPlaying by VyroPlayerHost.isPlaying.collectAsState()
 
     var lyrics by remember(track.id) { mutableStateOf<LyricsData?>(null) }
     var isLoading by remember(track.id) { mutableStateOf(true) }
     var offsetMs by remember(track.id) { mutableStateOf(VyroLyricsEngine.getOffsetMs(prefs, track.id)) }
     var isEditing by remember(track.id) { mutableStateOf(false) }
     var editDraft by remember(track.id) { mutableStateOf("") }
+    var livePosMs by remember(track.id) { mutableStateOf(VyroPlayerHost.getLivePositionMs()) }
 
     BackHandler(enabled = true) { if (isEditing) isEditing = false else onClose() }
+
+    // 50ms (20 FPS) real-time precision ticker ONLY while Lyrics screen is open -> ZERO lag vs audio!
+    LaunchedEffect(track.id, isPlaying) {
+        livePosMs = VyroPlayerHost.getLivePositionMs()
+        while (isPlaying) {
+            delay(50L)
+            livePosMs = VyroPlayerHost.getLivePositionMs()
+        }
+    }
 
     fun loadLyrics(force: Boolean) {
         scope.launch {
@@ -256,15 +280,25 @@ fun DynamicSyncedLyricsOverlay(
 
     LaunchedEffect(track.id) { loadLyrics(force = false) }
 
-    val positionMs by VyroPlayerHost.positionMs.collectAsState()
-    val effectivePos = (positionMs + offsetMs).coerceAtLeast(0L)
+    // Built-in +180ms natural visual lead compensates audio pipeline latency so vocals & text hit together!
+    val effectivePos = (livePosMs + 180L + offsetMs).coerceAtLeast(0L)
     val syncedLines = lyrics?.synced.orEmpty()
     val currentIdx = remember(effectivePos, syncedLines) {
         if (syncedLines.isEmpty()) -1
-        else { var active = -1; for (i in syncedLines.indices) { if (effectivePos >= syncedLines[i].timeMs) active = i else break }; active }
+        else {
+            var active = -1
+            for (i in syncedLines.indices) {
+                if (effectivePos >= syncedLines[i].timeMs) active = i else break
+            }
+            active
+        }
     }
 
-    LaunchedEffect(currentIdx) { if (currentIdx >= 0 && syncedLines.isNotEmpty()) runCatching { listState.animateScrollToItem((currentIdx - 2).coerceAtLeast(0)) } }
+    LaunchedEffect(currentIdx) {
+        if (currentIdx >= 0 && syncedLines.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem((currentIdx - 2).coerceAtLeast(0)) }
+        }
+    }
 
     Box(
         modifier = Modifier.fillMaxSize().background(VyroColors.Background)
@@ -277,14 +311,14 @@ fun DynamicSyncedLyricsOverlay(
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(30.dp)) }
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(track.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(lyrics?.source ?: "LRCLIB Karaoke", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                    Text(lyrics?.source ?: "LRCLIB Sync", color = VyroColors.TextSecondary, fontSize = 11.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     VyroInfoButton(onClick = {
                         onShowInfo(
-                            if (isAr) "الكلمات المتزامنة (كاريوكي)" else "Synced Karaoke Lyrics",
-                            if (isAr) "يجلب الكلمات المتزامنة تلقائياً ومجاناً من LRCLIB ويمشّيها سطر بسطر مع صوت المغني. اضغط أي سطر للانتقال إليه أو اضبط التزامن (-0.5ث / +0.5ث) أو عدّل الكلمات يدوياً."
-                            else "Automatically fetches free synced LRC lyrics from LRCLIB. Tap any line to seek, adjust timing offset, or edit lyrics manually."
+                            if (isAr) "الكلمات المتزامنة بدقة عالية" else "Precision Synced Lyrics",
+                            if (isAr) "تتزامن الكلمات لحظياً كل 50 مللي ثانية مع الصوت. لو نسخة الأغنية على هاتفك فيها مقدمة صامتة مختلفة، استخدم أزرار (+0.1ث / -0.1ث) أو (+0.5ث / -0.5ث) لضبطها بالملي وسيتم حفظ الضبط تلقائياً لهذه الأغنية."
+                            else "Synced live at 50ms precision. Use -0.5s / -0.1s / +0.1s / +0.5s to fine-tune any version difference; saved automatically per song."
                         )
                     })
                     IconButton(onClick = { loadLyrics(force = true) }) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = VyroColors.PrimarySoft) }
@@ -293,12 +327,24 @@ fun DynamicSyncedLyricsOverlay(
             }
 
             if (syncedLines.isNotEmpty() && !isEditing) {
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    SyncChip("-0.5s", accent) { offsetMs -= 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
-                    Spacer(Modifier.width(8.dp))
-                    SyncChip("${offsetMs / 1000.0}s", Color.White) { offsetMs = 0L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, 0L) }
-                    Spacer(Modifier.width(8.dp))
-                    SyncChip("+0.5s", accent) { offsetMs += 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SyncChip("-0.5s", VyroColors.TextSecondary) { offsetMs -= 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
+                        Spacer(Modifier.width(5.dp))
+                        SyncChip("-0.1s", accent) { offsetMs -= 100L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
+                        Spacer(Modifier.width(6.dp))
+                        SyncChip(String.format(java.util.Locale.US, "%+.1fs", offsetMs / 1000.0), Color.White) {
+                            offsetMs = 0L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, 0L)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        SyncChip("+0.1s", accent) { offsetMs += 100L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
+                        Spacer(Modifier.width(5.dp))
+                        SyncChip("+0.5s", VyroColors.TextSecondary) { offsetMs += 500L; VyroLyricsEngine.saveOffsetMs(prefs, track.id, offsetMs) }
+                    }
                 }
             }
 
@@ -328,12 +374,16 @@ fun DynamicSyncedLyricsOverlay(
                             colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                         ) { Text(if (isAr) "حفظ الكلمات" else "Save Lyrics", color = Color.White, fontWeight = FontWeight.Bold) }
                     }
-                    syncedLines.isNotEmpty() -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    syncedLines.isNotEmpty() -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 56.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         itemsIndexed(syncedLines) { idx, line ->
                             val isCurrent = idx == currentIdx
                             val dur = (line.endTimeMs - line.timeMs).coerceAtLeast(600L)
                             val progress = if (isCurrent) ((effectivePos - line.timeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f) else if (idx < currentIdx) 1f else 0f
-                            KaraokeLineRow(line, isCurrent, idx < currentIdx, progress, accent) { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
+                            KaraokeLineRow(line, isCurrent, idx < currentIdx, progress, accent) {
+                                val target = (line.timeMs - 180L - offsetMs).coerceAtLeast(0L)
+                                livePosMs = target
+                                onSeekTo(target)
+                            }
                         }
                     }
                     !lyrics?.plain.isNullOrBlank() -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -346,6 +396,32 @@ fun DynamicSyncedLyricsOverlay(
                         Text(if (isAr) "لم يتم العثور على كلمات تلقائية." else "No lyrics found automatically.", color = VyroColors.TextSecondary, fontSize = 14.sp)
                         Button(onClick = { isEditing = true }, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)) {
                             Text(if (isAr) "إضافة الكلمات يدوياً" else "Add Lyrics Manually", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Sleek Mini Transport Controls right inside Lyrics screen (LTR)
+            if (!isEditing) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xCC13151C))
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { VyroPlayerHost.smartPrev(context) }) {
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                        IconButton(onClick = { VyroPlayerHost.smartTogglePlay(context) }) {
+                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(32.dp))
+                        }
+                        IconButton(onClick = { VyroPlayerHost.smartNext(context) }) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(28.dp))
                         }
                     }
                 }

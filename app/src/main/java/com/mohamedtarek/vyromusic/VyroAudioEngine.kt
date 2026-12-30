@@ -577,6 +577,8 @@ object VyroPlayerHost {
         playTrack(context, q[index], q)
     }
 
+    fun getLivePositionMs(): Long = player?.currentPosition?.coerceAtLeast(0L) ?: _positionMs.value
+
     fun seekTo(ms: Long) { player?.seekTo(ms.coerceAtLeast(0L)); _positionMs.value = ms.coerceAtLeast(0L) }
     fun seekBy(deltaMs: Long) { seekTo((_positionMs.value + deltaMs).coerceIn(0L, _durationMs.value.coerceAtLeast(1L))) }
     fun toggleShuffle() { _shuffleEnabled.value = !_shuffleEnabled.value }
