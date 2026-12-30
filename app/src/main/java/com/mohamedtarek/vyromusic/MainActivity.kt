@@ -569,9 +569,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                             val next = if (track.id in favorites) favorites - track.id else favorites + track.id
                             favorites = next; VyroPrefs.saveFavorites(context, next)
                         },
-                        onLocalBackup = { localBackupLauncher.launch("vyro_music_backup.json") },
-                    onLocalRestore = { localRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                    onOpenSoundStudio = { showSoundStudio = true },
+                        onOpenSoundStudio = { showSoundStudio = true },
                         onOpenLyrics = { lyricsTrack = track },
                         onOpenVideos = { showFullPlayer = false; selectedTab = VyroTab.VIDEOS },
                         onOpenUpNext = { showUpNextSheet = true },
@@ -622,6 +620,8 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                         hiddenIds = emptySet(); VyroPrefs.saveHiddenIds(context, emptySet())
                         Toast.makeText(context, if (isAr) "تم إظهار كل الأغاني المخفية" else "All hidden songs restored", Toast.LENGTH_SHORT).show()
                     },
+                    onLocalBackup = { localBackupLauncher.launch("vyro_music_backup.json") },
+                    onLocalRestore = { localRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
                     onOpenSoundStudio = { showSoundStudio = true },
                     onOpenCarMode = {
                         showSettings = false
@@ -1228,8 +1228,6 @@ private fun VyroNowPlayingOverlay(
     track: AudioTrack,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
-    onLocalBackup: () -> Unit,
-    onLocalRestore: () -> Unit,
     onOpenSoundStudio: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenVideos: () -> Unit,
@@ -2001,6 +1999,8 @@ private fun VyroSettingsOverlay(
     onSelectWidget: (VyroWidgetStyle) -> Unit,
     onRequestResetWidget: () -> Unit,
     onRestoreAllHidden: () -> Unit,
+    onLocalBackup: () -> Unit,
+    onLocalRestore: () -> Unit,
     onOpenSoundStudio: () -> Unit,
     onOpenCarMode: () -> Unit,
     onShowInfo: (String, String) -> Unit,
@@ -2331,8 +2331,7 @@ private fun VyroSettingsOverlay(
                                         apkUrl = "",
                                         isNewer = true
                                     )
-                                    VyroUpdateNotifier.postLuxuryUpdateNotification(context, preview, isAr, playFallbackChime = false)
-                                    VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
+                                    VyroUpdateNotifier.postLuxuryUpdateNotification(context, preview, isAr, playFallbackChime = true)
                                     Toast.makeText(context, if (isAr) "تم إرسال معاينة إشعار التحديث الفاخر ✓" else "Luxury update notification preview sent ✓", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)

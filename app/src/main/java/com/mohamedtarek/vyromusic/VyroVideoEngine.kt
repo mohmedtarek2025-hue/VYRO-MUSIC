@@ -424,6 +424,7 @@ fun VyroVideoPlayerOverlay(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
                             IconButton(onClick = {
                                 runCatching {
+                                    showOverlay = false
                                     val params = PictureInPictureParams.Builder()
                                         .setAspectRatio(Rational(16, 9))
                                         .build()

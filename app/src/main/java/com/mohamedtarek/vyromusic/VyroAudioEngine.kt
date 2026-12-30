@@ -427,6 +427,15 @@ object VyroPlayerHost {
         }
         updateArtworkPalette(context, track)
 
+        // Promptly start foreground service while BroadcastReceiver/Activity is active (Android 14+ safe)
+        if (player == null) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context.applicationContext,
+                    Intent(context.applicationContext, VyroPlaybackService::class.java)
+                )
+            }
+        }
         val token = ++playToken
         playJob?.cancel()
         playJob = scope.launch {
@@ -540,7 +549,11 @@ object VyroPlayerHost {
 
     fun smartNext(context: Context) {
         val q = if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { _queue.value }
-        if (q.isEmpty()) return
+        if (q.isEmpty()) {
+            val (fallback, pos) = resolveColdFallbackTrack(context) ?: return
+            playTrack(context, fallback, listOf(fallback), seekToMs = pos)
+            return
+        }
         val curIdx = q.indexOfFirst { it.id == _currentTrack.value?.id }.coerceAtLeast(_currentIndex.value)
         val nextIdx = if (_shuffleEnabled.value && q.size > 1) (q.indices - curIdx).random() else (curIdx + 1) % q.size
         playTrack(context, q[nextIdx], q)
@@ -548,7 +561,11 @@ object VyroPlayerHost {
 
     fun smartPrev(context: Context) {
         val q = if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { _queue.value }
-        if (q.isEmpty()) return
+        if (q.isEmpty()) {
+            val (fallback, pos) = resolveColdFallbackTrack(context) ?: return
+            playTrack(context, fallback, listOf(fallback), seekToMs = pos)
+            return
+        }
         val curIdx = q.indexOfFirst { it.id == _currentTrack.value?.id }.coerceAtLeast(_currentIndex.value)
         val prevIdx = if (curIdx <= 0) q.lastIndex else curIdx - 1
         playTrack(context, q[prevIdx], q)
