@@ -9,6 +9,7 @@ import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.media.audiofx.AudioEffect
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -70,6 +71,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.absoluteValue
@@ -77,6 +79,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private val openUpdatesTrigger = MutableStateFlow(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,8 +102,20 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VyroTheme {
-                VyroAppRoot(initialOpenSettings = startOpenUpdates, onExitApp = { finish() })
+                VyroAppRoot(
+                    initialOpenSettings = startOpenUpdates,
+                    openUpdatesTrigger = openUpdatesTrigger,
+                    onExitApp = { finish() }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(VyroUpdateNotifier.EXTRA_OPEN_UPDATES, false)) {
+            openUpdatesTrigger.value += 1
         }
     }
 
@@ -126,7 +141,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
+fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: MutableStateFlow<Int> = MutableStateFlow(0), onExitApp: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -142,6 +157,8 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(initialOpenSettings) }
+    val externalOpenUpdates by openUpdatesTrigger.collectAsState()
+    LaunchedEffect(externalOpenUpdates) { if (externalOpenUpdates > 0) showSettings = true }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showSoundStudio by remember { mutableStateOf(false) }
     var showUpNextSheet by remember { mutableStateOf(false) }
@@ -152,6 +169,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
     var infoPopup by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmAction by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
     var libraryFilter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var librarySort by remember { mutableStateOf(VyroPrefs.getLibrarySort(context)) }
     var librarySubGroup by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var lastBackPressMs by remember { mutableStateOf(0L) }
@@ -207,6 +225,36 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
     val recoverableAuthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         VyroCloudManager.clearRecoverableIntent()
         scope.launch { VyroCloudManager.refreshCloudFiles(context) }
+    }
+
+    val localBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = VyroPrefs.exportBackupJson(context)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                Toast.makeText(context, if (isAr) "تم حفظ النسخة الاحتياطية بنجاح ✓" else "Local backup saved ✓", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, if (isAr) "تعذّر حفظ النسخة الاحتياطية" else "Backup failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val localRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: "{}"
+                VyroPrefs.importBackupJson(context, json)
+                wallpaper = VyroPrefs.getWallpaper(context)
+                widgetStyle = VyroPrefs.getWidgetStyle(context)
+                favorites = VyroPrefs.getFavorites(context)
+                hiddenIds = VyroPrefs.getHiddenIds(context)
+                playlists = VyroPrefs.getPlaylists(context)
+                VyroWidgetProvider.updateAllWidgets(context)
+                Toast.makeText(context, if (isAr) "تمت استعادة بياناتك بنجاح ✓" else "Backup restored ✓", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, if (isAr) "ملف النسخة غير صالح" else "Invalid backup file", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     LaunchedEffect(cloudState.recoverableAuthIntent) {
@@ -397,8 +445,10 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
                             statsRefresh = statsRefresh,
                             searchQuery = searchQuery,
                             filter = libraryFilter,
+                            sort = librarySort,
                             selectedSubGroup = librarySubGroup,
                             onSelectFilter = { libraryFilter = it; librarySubGroup = null },
+                            onSelectSort = { librarySort = it; VyroPrefs.setLibrarySort(context, it) },
                             onSelectSubGroup = { librarySubGroup = it },
                             onToggleFavorite = { id ->
                                 val next = if (id in favorites) favorites - id else favorites + id
@@ -519,7 +569,9 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, onExitApp: () -> Unit) {
                             val next = if (track.id in favorites) favorites - track.id else favorites + track.id
                             favorites = next; VyroPrefs.saveFavorites(context, next)
                         },
-                        onOpenSoundStudio = { showSoundStudio = true },
+                        onLocalBackup = { localBackupLauncher.launch("vyro_music_backup.json") },
+                    onLocalRestore = { localRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onOpenSoundStudio = { showSoundStudio = true },
                         onOpenLyrics = { lyricsTrack = track },
                         onOpenVideos = { showFullPlayer = false; selectedTab = VyroTab.VIDEOS },
                         onOpenUpNext = { showUpNextSheet = true },
@@ -668,8 +720,10 @@ private fun VyroHomeMusicScreen(
     statsRefresh: Int,
     searchQuery: String,
     filter: LibraryFilter,
+    sort: LibrarySort,
     selectedSubGroup: String?,
     onSelectFilter: (LibraryFilter) -> Unit,
+    onSelectSort: (LibrarySort) -> Unit,
     onSelectSubGroup: (String?) -> Unit,
     onToggleFavorite: (Long) -> Unit,
     onHideTrack: (Long) -> Unit,
@@ -691,7 +745,7 @@ private fun VyroHomeMusicScreen(
     val recentIds = remember(statsRefresh) { VyroPrefs.getRecentIds(context) }
     val playCounts = remember(statsRefresh) { VyroPrefs.getPlayCounts(context) }
 
-    val displayedTracks = remember(tracks, filter, searchQuery, favorites, playlists, selectedSubGroup, recentIds, playCounts) {
+    val displayedTracks = remember(tracks, filter, sort, searchQuery, favorites, playlists, selectedSubGroup, recentIds, playCounts) {
         val base = when (filter) {
             LibraryFilter.ALL -> tracks
             LibraryFilter.FAVORITES -> tracks.filter { it.id in favorites }
@@ -704,8 +758,18 @@ private fun VyroHomeMusicScreen(
                 if (pl != null) tracks.filter { it.id in pl.trackIds } else emptyList()
             }
         }
-        if (searchQuery.isBlank()) base else base.filter {
+        val filtered = if (searchQuery.isBlank()) base else base.filter {
             it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true)
+        }
+        if (filter == LibraryFilter.RECENT || filter == LibraryFilter.TOP_PLAYED) {
+            filtered
+        } else {
+            when (sort) {
+                LibrarySort.TITLE -> filtered.sortedBy { it.title.lowercase(Locale.ROOT) }
+                LibrarySort.ARTIST -> filtered.sortedBy { it.artist.lowercase(Locale.ROOT) }
+                LibrarySort.DURATION -> filtered.sortedByDescending { it.durationMs }
+                LibrarySort.NEWEST -> filtered.sortedByDescending { it.dateAdded }
+            }
         }
     }
 
@@ -897,6 +961,39 @@ private fun VyroHomeMusicScreen(
                         Icon(if (isAr) Icons.Rounded.ArrowForward else Icons.Rounded.ArrowBack, contentDescription = null, tint = VyroColors.PrimarySoft)
                         Spacer(Modifier.width(6.dp))
                         Text(if (isAr) "رجوع" else "Back", color = VyroColors.PrimarySoft, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            item(key = "sort_bar", contentType = "sort_bar") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${displayedTracks.size} ${if (isAr) "أغنية" else "tracks"}",
+                        color = VyroColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (filter != LibraryFilter.RECENT && filter != LibraryFilter.TOP_PLAYED) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VyroColors.Surface)
+                                .clickable {
+                                    val entries = LibrarySort.entries
+                                    val nextSort = entries[(entries.indexOf(sort) + 1) % entries.size]
+                                    onSelectSort(nextSort)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.Sort, contentDescription = if (isAr) "ترتيب" else "Sort", tint = VyroColors.PrimarySoft, modifier = Modifier.size(16.dp))
+                            Text(sort.label(isAr), color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -1131,6 +1228,8 @@ private fun VyroNowPlayingOverlay(
     track: AudioTrack,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
+    onLocalBackup: () -> Unit,
+    onLocalRestore: () -> Unit,
     onOpenSoundStudio: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenVideos: () -> Unit,
@@ -1831,6 +1930,27 @@ private fun VyroSoundStudioSheet(
                 }
             }
 
+            Button(
+                onClick = {
+                    runCatching {
+                        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        Toast.makeText(context, if (isAr) "معادل TITAN المدمج يعمل بالفعل" else "Built-in TITAN Equalizer is active", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+            ) {
+                Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (isAr) "فتح معادل النظام / Dolby Atmos" else "Open System Equalizer / Dolby", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+
             OutlinedButton(
                 onClick = {
                     onConfirmReset(
@@ -2070,6 +2190,82 @@ private fun VyroSettingsOverlay(
                 }
             }
 
+            // 6.5 Local Backup & System Reliability (Battery Exemption + Notification Settings)
+            item {
+                VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = VyroColors.Secondary)
+                            Text(if (isAr) "النسخ المحلي واستقرار الخلفية" else "Local Backup & Background Stability", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            VyroInfoButton(onClick = {
+                                onShowInfo(
+                                    if (isAr) "النسخ المحلي واستقرار الخلفية" else "Local Backup & Stability",
+                                    if (isAr) "احفظ نسخة احتياطية كملف JSON على جهازك بدون إنترنت، واضبط استثناء البطارية وإعدادات الإشعارات عشان النظام ميوقفش الموسيقى في الخلفية أو يكتم إشعارات التحديث."
+                                    else "Export/import an offline JSON backup and configure battery exemption & notification channel settings for uninterrupted background playback."
+                                )
+                            })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onLocalBackup,
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                            ) {
+                                Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isAr) "حفظ نسخة JSON" else "Export JSON", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                            }
+                            Button(
+                                onClick = onLocalRestore,
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, tint = VyroColors.Emerald, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isAr) "استعادة JSON" else "Import JSON", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }.onFailure {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                            ) {
+                                Icon(Icons.Rounded.BatteryStd, contentDescription = null, tint = VyroColors.Accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isAr) "استثناء البطارية" else "Battery", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        context.startActivity(i)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                            ) {
+                                Icon(Icons.Rounded.Notifications, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isAr) "إعدادات الإشعارات" else "Notifications", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
             // 7. Update Center + Developer Credit (Mohamed Tarek)
             item {
                 VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
@@ -2128,14 +2324,22 @@ private fun VyroSettingsOverlay(
 
                             Button(
                                 onClick = {
+                                    val preview = UpdateInfo(
+                                        latestTag = "v${VyroUpdater.currentVersionName(context)}",
+                                        notes = if (isAr) "• تصميم إشعار التحديثات الفاخر مع شعار VYRO\n• نغمة استوديو Dmaj9 حصرية وهادئة\n• أداء فائق السلاسة واستقرار كامل"
+                                        else "• Luxury VYRO Update Notification\n• Exclusive Dmaj9 Studio Chime\n• Ultra-smooth performance & stability",
+                                        apkUrl = "",
+                                        isNewer = true
+                                    )
+                                    VyroUpdateNotifier.postLuxuryUpdateNotification(context, preview, isAr, playFallbackChime = false)
                                     VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
-                                    Toast.makeText(context, if (isAr) "نغمة تحديثات VYRO المميزة" else "VYRO Update Chime Preview", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, if (isAr) "تم إرسال معاينة إشعار التحديث الفاخر ✓" else "Luxury update notification preview sent ✓", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
                             ) {
                                 Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text(if (isAr) "تجربة النغمة" else "Test Chime", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(if (isAr) "معاينة الإشعار" else "Preview Alert", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
 

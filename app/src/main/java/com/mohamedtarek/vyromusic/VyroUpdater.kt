@@ -1,6 +1,7 @@
 package com.mohamedtarek.vyromusic
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,10 +9,18 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -33,11 +42,19 @@ import java.io.File
 
 data class UpdateInfo(val latestTag: String, val notes: String, val apkUrl: String, val isNewer: Boolean)
 
+class VyroUpdateDismissReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(VyroUpdateNotifier.NOTIF_ID)
+    }
+}
+
 object VyroUpdateNotifier {
-    const val CHANNEL_ID = "vyro_update_chime_v1"
+    const val CHANNEL_ID = "vyro_update_luxury_v2"
+    private const val OLD_CHANNEL_ID = "vyro_update_chime_v1"
     const val EXTRA_OPEN_UPDATES = "com.mohamedtarek.vyromusic.OPEN_UPDATES"
-    private const val NOTIF_ID = 6040
-    private const val JOB_ID = 6041
+    const val NOTIF_ID = 6060
+    private const val JOB_ID = 6061
 
     private fun chimeUri(context: Context): Uri =
         Uri.parse("android.resource://${context.packageName}/${R.raw.vyro_update_chime}")
@@ -45,6 +62,8 @@ object VyroUpdateNotifier {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            // Clean up older channel so Android adopts our new studio chime immediately
+            runCatching { nm.deleteNotificationChannel(OLD_CHANNEL_ID) }
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
@@ -52,25 +71,35 @@ object VyroUpdateNotifier {
                     .build()
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "تحديثات VYRO Music",
+                    "تحديثات VYRO Music الرسمية",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "تنبيه صوتي مميز عند توفر إصدار جديد من VYRO Music"
+                    description = "إشعار فاخر بنغمة VYRO الحصرية عند توفر إصدار جديد"
                     setSound(chimeUri(context), attrs)
                     enableVibration(true)
-                    vibrationPattern = longArrayOf(0L, 140L, 90L, 180L)
+                    vibrationPattern = longArrayOf(0L, 90L, 70L, 140L)
                     enableLights(true)
+                    lightColor = 0xFF8A5CF6.toInt()
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 nm.createNotificationChannel(ch)
             }
         }
     }
 
-    /**
-     * Plays the custom luxury VYRO update chime cleanly.
-     * Uses USAGE_MEDIA when the user has notification ringer turned very low ("شبه سايلنت")
-     * so the chime remains crisp and clearly audible while respecting full Do-Not-Disturb silence.
-     */
+    private fun loadRoundedBrandIcon(context: Context): Bitmap? = runCatching {
+        val raw = BitmapFactory.decodeResource(context.resources, R.drawable.ic_vyro_brand) ?: return null
+        val size = 192
+        val scaled = Bitmap.createScaledBitmap(raw, size, size, true)
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        c.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 44f, 44f, p)
+        out
+    }.getOrNull()
+
     fun playUpdateChime(context: Context, isManualPreview: Boolean = false) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -81,10 +110,7 @@ object VyroUpdateNotifier {
             if (inTotalDnd && !isManualPreview) return
 
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (!isManualPreview && am != null) {
-                // Respect full Silent mode; play clearly on Vibrate / Low Ringer / Normal
-                if (am.ringerMode == AudioManager.RINGER_MODE_SILENT) return
-            }
+            if (!isManualPreview && am != null && am.ringerMode == AudioManager.RINGER_MODE_SILENT) return
 
             val mp = MediaPlayer()
             val attrs = AudioAttributes.Builder()
@@ -101,20 +127,27 @@ object VyroUpdateNotifier {
         }
     }
 
+    private fun cleanPreviewNotes(raw: String, isAr: Boolean): String {
+        val cleaned = raw
+            .replace(Regex("<[^>]*>"), "")
+            .replace(Regex("[#*_`>]"), "")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("http") && !it.contains("اضغط هنا للتحميل") }
+            .take(4)
+            .joinToString("\n")
+        return cleaned.ifBlank {
+            if (isAr) "إصدار جديد جاهز للتحميل بأحدث التحسينات وإصلاحات الاستقرار."
+            else "A new release is ready with performance improvements and stability fixes."
+        }
+    }
+
     /**
-     * Sends high-priority notification + plays distinctive chime ONCE per new release tag.
+     * Posts the flagship luxury VYRO Update Notification (or previews it directly from Settings!).
      */
-    fun notifyIfNewUpdate(context: Context, info: UpdateInfo, isAr: Boolean, forceChime: Boolean = false) {
-        if (!info.isNewer) return
-        if (!VyroPrefs.getUpdateAlertsEnabled(context)) return
-
-        val lastTag = VyroPrefs.getNotifiedUpdateTag(context)
-        if (!forceChime && lastTag == info.latestTag) return
-        VyroPrefs.setNotifiedUpdateTag(context, info.latestTag)
-
+    fun postLuxuryUpdateNotification(context: Context, info: UpdateInfo, isAr: Boolean, playFallbackChime: Boolean = true) {
         ensureChannel(context)
 
-        // Post High-Importance Notification if permission granted
         val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
@@ -123,43 +156,69 @@ object VyroUpdateNotifier {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_OPEN_UPDATES, true)
             }
-            val pi = PendingIntent.getActivity(
-                context,
-                NOTIF_ID,
-                openIntent,
+            val openPi = PendingIntent.getActivity(
+                context, NOTIF_ID, openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val title = if (isAr) "تحديث جديد لـ VYRO Music (${info.latestTag})" else "New VYRO Music Update (${info.latestTag})"
-            val body = if (isAr) "اضغط لتحميل وتثبيت الإصدار الجديد مباشرة بأحدث التحسينات." else "Tap to download and install the latest release directly."
+            val dismissIntent = Intent(context, VyroUpdateDismissReceiver::class.java)
+            val dismissPi = PendingIntent.getBroadcast(
+                context, NOTIF_ID + 1, dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
-            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            val title = if (isAr) "إصدار جديد متاح • ${info.latestTag}" else "New Release Ready • ${info.latestTag}"
+            val shortBody = if (isAr) "تحسينات جديدة وميزات حصرية جاهزة للتثبيت المباشر." else "New enhancements and stability upgrades ready to install."
+            val expandedBody = cleanPreviewNotes(info.notes, isAr)
+            val largeIcon = loadRoundedBrandIcon(context)
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vyro_fg)
+                .setColor(0xFF8A5CF6.toInt())
+                .setSubText(if (isAr) "تحديث رسمي • محمد طارق" else "Official Release • VYRO")
                 .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentText(shortBody)
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(title)
+                        .bigText(expandedBody)
+                        .setSummaryText("VYRO MUSIC")
+                )
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .setSound(chimeUri(context))
-                .setVibrate(longArrayOf(0L, 140L, 90L, 180L))
-                .setContentIntent(pi)
-                .build()
+                .setVibrate(longArrayOf(0L, 90L, 70L, 140L))
+                .setContentIntent(openPi)
+                .addAction(0, if (isAr) "تحديث الآن" else "Update Now", openPi)
+                .addAction(0, if (isAr) "لاحقاً" else "Later", dismissPi)
+
+            if (largeIcon != null) builder.setLargeIcon(largeIcon)
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIF_ID, notif)
+            nm?.notify(NOTIF_ID, builder.build())
         }
 
-        // If notification volume is very low or vibrate ("شبه سايلنت"), play our clear luxury chime once on media stream
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val lowNotifVolume = if (am != null) {
-            val cur = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION).coerceAtLeast(1)
-            am.ringerMode == AudioManager.RINGER_MODE_VIBRATE || (cur * 100 / max) < 40
-        } else true
-
-        if (lowNotifVolume || !canNotify || forceChime) {
-            playUpdateChime(context, isManualPreview = false)
+        if (playFallbackChime) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val lowNotifVolume = if (am != null) {
+                val cur = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION).coerceAtLeast(1)
+                am.ringerMode == AudioManager.RINGER_MODE_VIBRATE || (cur * 100 / max) < 40
+            } else true
+            if (lowNotifVolume || !canNotify) {
+                playUpdateChime(context, isManualPreview = false)
+            }
         }
+    }
+
+    fun notifyIfNewUpdate(context: Context, info: UpdateInfo, isAr: Boolean, force: Boolean = false) {
+        if (!info.isNewer) return
+        if (!VyroPrefs.getUpdateAlertsEnabled(context)) return
+        val lastTag = VyroPrefs.getNotifiedUpdateTag(context)
+        if (!force && lastTag == info.latestTag) return
+        VyroPrefs.setNotifiedUpdateTag(context, info.latestTag)
+        postLuxuryUpdateNotification(context, info, isAr, playFallbackChime = true)
     }
 
     fun schedulePeriodicCheck(context: Context) {
@@ -169,7 +228,7 @@ object VyroUpdateNotifier {
             if (scheduler.getPendingJob(JOB_ID) != null) return
             val info = JobInfo.Builder(JOB_ID, ComponentName(context, VyroUpdateCheckJobService::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(6L * 60L * 60L * 1000L) // Every 6 hours automatically
+                .setPeriodic(6L * 60L * 60L * 1000L)
                 .build()
             scheduler.schedule(info)
         }
@@ -185,11 +244,7 @@ class VyroUpdateCheckJobService : JobService() {
             runCatching {
                 VyroUpdater.checkForUpdate(applicationContext).onSuccess { info ->
                     if (info.isNewer) {
-                        VyroUpdateNotifier.notifyIfNewUpdate(
-                            applicationContext,
-                            info,
-                            VyroPrefs.isArabic(applicationContext)
-                        )
+                        VyroUpdateNotifier.notifyIfNewUpdate(applicationContext, info, VyroPrefs.isArabic(applicationContext))
                     }
                 }
             }
@@ -209,8 +264,8 @@ object VyroUpdater {
     private const val REPO_API = "https://api.github.com/repos/mohmedtarek2025-hue/VYRO-MUSIC/releases/latest"
 
     fun currentVersionName(context: Context): String = runCatching {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.5-TITAN"
-    }.getOrDefault("6.0.5-TITAN")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "6.0.6-TITAN"
+    }.getOrDefault("6.0.6-TITAN")
 
     private fun isNewerVersion(current: String, remote: String): Boolean {
         val curNums = current.removePrefix("v").substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
@@ -224,11 +279,11 @@ object VyroUpdater {
 
     suspend fun checkForUpdate(context: Context): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url(REPO_API).header("User-Agent", "VYRO-Music-6.0.5").get().build()
+            val req = Request.Builder().url(REPO_API).header("User-Agent", "VYRO-Music-6.0.6").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("GitHub error (${resp.code})")
                 val json = JSONObject(resp.body?.string() ?: "{}")
-                val tag = json.optString("tag_name", "v6.0.5-TITAN")
+                val tag = json.optString("tag_name", "v6.0.6-TITAN")
                 val notes = json.optString("body", "VYRO Music Update")
                 val assets = json.optJSONArray("assets")
                 var apkUrl = ""
@@ -247,7 +302,7 @@ object VyroUpdater {
         runCatching {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(dir, "vyro_update.apk")
-            val req = Request.Builder().url(apkUrl).header("User-Agent", "VYRO-Music-6.0.5").get().build()
+            val req = Request.Builder().url(apkUrl).header("User-Agent", "VYRO-Music-6.0.6").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("Download failed (${resp.code})")
                 val body = resp.body ?: throw IllegalStateException("Empty body")

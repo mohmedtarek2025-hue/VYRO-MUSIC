@@ -209,17 +209,28 @@ object VyroCloudManager {
                     mimeType.contains("ogg") -> "ogg"; mimeType.contains("mp4") || mimeType.contains("m4a") -> "m4a"; else -> "mp3"
                 }
                 val safeName = track.title.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".$ext"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("تعذر قراءة الملف من الهاتف.")
                 val boundary = "vyro_boundary_${System.currentTimeMillis()}"
                 val metaJson = JSONObject().apply { put("name", safeName); put("parents", JSONArray().put(folderId)) }.toString()
-                val out = ByteArrayOutputStream().apply {
-                    write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metaJson\r\n".toByteArray())
-                    write("--$boundary\r\nContent-Type: $mimeType\r\n\r\n".toByteArray())
-                    write(bytes); write("\r\n--$boundary--".toByteArray())
+                val streamingBody = object : RequestBody() {
+                    override fun contentType() = "multipart/related; boundary=$boundary".toMediaType()
+                    override fun writeTo(sink: BufferedSink) {
+                        sink.writeUtf8("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metaJson\r\n")
+                        sink.writeUtf8("--$boundary\r\nContent-Type: $mimeType\r\n\r\n")
+                        val stream = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("تعذر قراءة الملف من الهاتف.")
+                        stream.use { input ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                sink.write(buf, 0, read)
+                            }
+                        }
+                        sink.writeUtf8("\r\n--$boundary--")
+                    }
                 }
                 val req = Request.Builder().url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")
                     .header("Authorization", "Bearer $token")
-                    .post(out.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType())).build()
+                    .post(streamingBody).build()
                 client.newCall(req).execute().use { resp -> if (!resp.isSuccessful) throw IllegalStateException("فشل الرفع (${resp.code})") }
                 _state.value = _state.value.copy(statusMessage = "تم رفع «${track.title}» إلى سحابة VYRO!")
             }.onFailure { e -> _state.value = _state.value.copy(isBusy = false, errorMessage = "فشل الرفع: ${e.localizedMessage}"); return@withContext }

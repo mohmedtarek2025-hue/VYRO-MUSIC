@@ -23,6 +23,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -133,6 +134,9 @@ object VyroPlayerHost {
     private var mediaObserver: ContentObserver? = null
     private var saveCounter = 0
     private var lastScanMs = 0L
+    private var playJob: Job? = null
+    private var playToken = 0L
+    private var consecutiveErrors = 0
     private var playSessionStartMs = 0L
 
     private val _tracks = MutableStateFlow<List<AudioTrack>>(emptyList())
@@ -237,8 +241,20 @@ object VyroPlayerHost {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) _durationMs.value = exoPlayer.duration.coerceAtLeast(0L)
-                else if (playbackState == Player.STATE_ENDED) handleTrackEnded()
+                if (playbackState == Player.STATE_READY) {
+                    consecutiveErrors = 0
+                    _durationMs.value = exoPlayer.duration.coerceAtLeast(0L)
+                } else if (playbackState == Player.STATE_ENDED) {
+                    handleTrackEnded()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val ctx = appContext ?: return
+                consecutiveErrors++
+                if (consecutiveErrors <= 3 && _queue.value.size > 1) {
+                    smartNext(ctx)
+                }
             }
         })
 
@@ -411,11 +427,15 @@ object VyroPlayerHost {
         }
         updateArtworkPalette(context, track)
 
-        scope.launch {
+        val token = ++playToken
+        playJob?.cancel()
+        playJob = scope.launch {
             val artBytes = withContext(Dispatchers.IO) {
                 if (!track.isCloud) VyroArtworkCache.getArtworkJpegBytes(context, track) else null
             }
+            if (token != playToken) return@launch
             ensureServiceAndRun(context) {
+                if (token != playToken) return@ensureServiceAndRun
                 val p = player ?: return@ensureServiceAndRun
                 val metaBuilder = MediaMetadata.Builder()
                     .setTitle(track.title)
@@ -480,17 +500,38 @@ object VyroPlayerHost {
         }
     }
 
+    private fun resolveColdFallbackTrack(context: Context): Pair<AudioTrack, Long>? {
+        _currentTrack.value?.let { return it to _positionMs.value }
+        _tracks.value.firstOrNull()?.let { return it to 0L }
+        val lastUri = VyroPrefs.getLastUri(context)
+        if (lastUri.isBlank()) return null
+        val restored = AudioTrack(
+            id = VyroPrefs.getLastTrackId(context).takeIf { it > 0L } ?: 1L,
+            title = VyroPrefs.getLastTitle(context),
+            artist = VyroPrefs.getLastArtist(context),
+            album = "VYRO",
+            durationMs = 0L,
+            uriString = lastUri,
+            filePath = VyroPrefs.getLastFilePath(context).ifBlank { null },
+            folderName = "Music",
+            sizeBytes = 0L,
+            dateAdded = 0L
+        )
+        scanDeviceAudio(context, force = true)
+        return restored to VyroPrefs.getLastPosMs(context)
+    }
+
     fun smartTogglePlay(context: Context) {
         val p = player
         if (p == null) {
-            val fallback = _currentTrack.value ?: _tracks.value.firstOrNull() ?: return
-            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = _positionMs.value)
+            val (fallback, pos) = resolveColdFallbackTrack(context) ?: return
+            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = pos)
             return
         }
         if (p.isPlaying) p.pause()
         else if (p.mediaItemCount == 0) {
-            val fallback = _currentTrack.value ?: _tracks.value.firstOrNull() ?: return
-            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = _positionMs.value)
+            val (fallback, pos) = resolveColdFallbackTrack(context) ?: return
+            playTrack(context, fallback, if (_queue.value.size > 1) _queue.value else _tracks.value.ifEmpty { listOf(fallback) }, seekToMs = pos)
         } else p.play()
         VyroWidgetProvider.updateAllWidgets(context)
     }

@@ -95,6 +95,16 @@ enum class LibraryFilter(val labelAr: String, val labelEn: String) {
     fun label(isAr: Boolean): String = if (isAr) labelAr else labelEn
 }
 
+
+enum class LibrarySort(val labelAr: String, val labelEn: String) {
+    NEWEST("الأحدث", "Newest"),
+    TITLE("الاسم (أ-ي)", "Title A-Z"),
+    ARTIST("الفنان", "Artist"),
+    DURATION("الأطول مدة", "Duration");
+
+    fun label(isAr: Boolean): String = if (isAr) labelAr else labelEn
+}
+
 enum class RepeatMode { OFF, ALL, ONE }
 
 /**
@@ -237,6 +247,7 @@ object VyroPrefs {
     private const val KEY_STAT_TRACKS = "stat_tracks_played"
     private const val KEY_UPDATE_ALERTS = "update_alerts_enabled"
     private const val KEY_NOTIFIED_UPDATE_TAG = "notified_update_tag"
+    private const val KEY_SORT_MODE = "library_sort_mode"
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -409,9 +420,18 @@ object VyroPrefs {
         prefs(context).edit().putString(KEY_NOTIFIED_UPDATE_TAG, tag).apply()
     }
 
+    fun getLibrarySort(context: Context): LibrarySort {
+        val name = VyroSafePrefs.getString(prefs(context), KEY_SORT_MODE, LibrarySort.NEWEST.name)
+        return LibrarySort.entries.firstOrNull { it.name == name } ?: LibrarySort.NEWEST
+    }
+
+    fun setLibrarySort(context: Context, sort: LibrarySort) {
+        prefs(context).edit().putString(KEY_SORT_MODE, sort.name).apply()
+    }
+
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.5-TITAN")
+        root.put("version", "6.0.6-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

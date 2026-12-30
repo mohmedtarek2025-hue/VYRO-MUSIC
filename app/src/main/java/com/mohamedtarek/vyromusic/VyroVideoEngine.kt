@@ -1,6 +1,8 @@
 package com.mohamedtarek.vyromusic
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -47,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -323,6 +326,15 @@ fun VyroVideoPlayerOverlay(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY && exoPlayer.duration > 0L) durationMs = exoPlayer.duration }
+            override fun onPlayerError(error: PlaybackException) {
+                if (!preferSoftware) {
+                    savedSeekPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    preferSoftware = true
+                    gestureHud = if (isAr) "تحويل تلقائي للفك البرمجي (SW)" else "Auto-switched to SW Decoder"
+                } else {
+                    gestureHud = if (isAr) "تعذّر تشغيل هذا الفيديو" else "Playback error"
+                }
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
@@ -409,8 +421,20 @@ fun VyroVideoPlayerOverlay(
                                 else -> "Fit"
                             }
                         }) { Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect", tint = Color.White) }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                            IconButton(onClick = {
+                                runCatching {
+                                    val params = PictureInPictureParams.Builder()
+                                        .setAspectRatio(Rational(16, 9))
+                                        .build()
+                                    activity.enterPictureInPictureMode(params)
+                                }
+                            }) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = if (isAr) "نافذة عائمة" else "Picture-in-Picture", tint = Color.White)
+                            }
+                        }
                         IconButton(onClick = { isLocked = !isLocked }) {
-                            Icon(if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, contentDescription = "Lock", tint = if (isLocked) VyroColors.Primary else Color.White)
+                            Icon(if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, contentDescription = if (isAr) "قفل الشاشة" else "Lock", tint = if (isLocked) VyroColors.Primary else Color.White)
                         }
                     }
 
