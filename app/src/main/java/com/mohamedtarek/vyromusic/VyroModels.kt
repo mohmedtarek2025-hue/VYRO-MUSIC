@@ -431,7 +431,7 @@ object VyroPrefs {
 
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.7-TITAN")
+        root.put("version", "6.0.8-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

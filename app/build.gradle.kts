@@ -21,7 +21,7 @@ File(drawableDir, "ic_vyro_bg.xml").writeText(
         android:height="108dp"
         android:viewportWidth="108"
         android:viewportHeight="108">
-        <path android:fillColor="#FF090A0F" android:pathData="M0,0h108v108h-108z"/>
+        <path android:fillColor="#FF05060A" android:pathData="M0,0h108v108h-108z"/>
         <path android:fillColor="#FF121024" android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0"/>
     </vector>
     """.trimIndent()
@@ -39,7 +39,7 @@ File(drawableDir, "ic_vyro_fg.xml").writeText(
             android:fillColor="#388A5CF6"
             android:pathData="M36,33 Q36,26 42,29.5 L75,49.5 Q81,54 75,58.5 L42,78.5 Q36,82 36,75 Z"/>
         <path
-            android:fillColor="#FF8A5CF6"
+            android:fillColor="#FF965CFF"
             android:pathData="M39,36 Q39,30 44.5,33.2 L72,49.8 Q77.5,54 72,58.2 L44.5,74.8 Q39,78 39,72 Z"/>
         <path
             android:fillColor="#FF6B3EE8"
@@ -64,10 +64,10 @@ File(drawableDir, "ic_vyro_launcher.xml").writeText(
         android:height="108dp"
         android:viewportWidth="108"
         android:viewportHeight="108">
-        <path android:fillColor="#FF090A0F" android:pathData="M0,0h108v108h-108z"/>
+        <path android:fillColor="#FF05060A" android:pathData="M0,0h108v108h-108z"/>
         <path android:fillColor="#FF121024" android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0"/>
         <path
-            android:fillColor="#FF8A5CF6"
+            android:fillColor="#FF965CFF"
             android:pathData="M39,36 Q39,30 44.5,33.2 L72,49.8 Q77.5,54 72,58.2 L44.5,74.8 Q39,78 39,72 Z"/>
         <path
             android:fillColor="#CC090A0F"
@@ -298,7 +298,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.0.7_TITAN")
+    archivesName.set("VYRO_MUSIC_6.0.8_TITAN")
 }
 
 android {
@@ -309,8 +309,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "6.0.7-TITAN"
+        versionCode = 27
+        versionName = "6.0.8-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")

@@ -55,19 +55,19 @@ import java.util.Locale
  * Surface-2 #1E2128 | Text Primary #FFFFFF | Text Secondary #A0A3AD | Accent #F5A623
  */
 object VyroColors {
-    val Background = Color(0xFF090A0F)
-    val Surface = Color(0xFF13151C)
-    val Surface2 = Color(0xFF1E2128)
-    val SurfaceTonal = Color(0xDC13151C)
-    val Hairline = Color(0x12FFFFFF) // Ultra-subtle 7% white hairline, zero harsh neon!
-    val Primary = Color(0xFF8A5CF6)
-    val PrimarySoft = Color(0xFFC4B5FD)
-    val Secondary = Color(0xFF00D4FF)
-    val Accent = Color(0xFFF5A623)
-    val Rose = Color(0xFFF43F5E)
-    val Emerald = Color(0xFF34D399)
+    val Background = Color(0xFF05060A)
+    val Surface = Color(0xFF11131D)
+    val Surface2 = Color(0xFF1B1E2E)
+    val SurfaceTonal = Color(0xE811131D)
+    val Hairline = Color(0x1EFFFFFF)
+    val Primary = Color(0xFF965CFF)
+    val PrimarySoft = Color(0xFFD4C2FF)
+    val Secondary = Color(0xFF00E5FF)
+    val Accent = Color(0xFFFFB020)
+    val Rose = Color(0xFFFF3878)
+    val Emerald = Color(0xFF14E89B)
     val TextPrimary = Color(0xFFFFFFFF)
-    val TextSecondary = Color(0xFFA0A3AD)
+    val TextSecondary = Color(0xFFB4B9C9)
 
     val GradientVioletCyan = Brush.horizontalGradient(listOf(Primary, Secondary))
 }
@@ -90,8 +90,8 @@ fun VyroTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = VyroDarkColorScheme, content = content)
 }
 
-private val ArtworkPlaceholderBrush = Brush.linearGradient(listOf(Color(0xFF2B1F4E), VyroColors.Surface))
-private val WallpaperScrimBrush = Brush.verticalGradient(listOf(Color(0x45090A0F), Color(0x66090A0F), Color(0xE0090A0F)))
+private val ArtworkPlaceholderBrush = Brush.linearGradient(listOf(Color(0xFF3E1F82), Color(0xFF141628)))
+private val WallpaperScrimBrush = Brush.verticalGradient(listOf(Color(0x2405060A), Color(0x4805060A), Color(0xCC05060A)))
 
 /**
  * Dual-Tier Zero-Jank Artwork Cache:
@@ -201,10 +201,22 @@ object VyroArtworkCache {
         val pair = withContext(fullDispatcher) {
             runCatching {
                 val p = Palette.from(bmp).generate()
-                val c1 = p.getVibrantColor(p.getMutedColor(0xFF8A5CF6.toInt()))
-                val c2 = p.getDarkVibrantColor(p.getDarkMutedColor(0xFF13151C.toInt()))
-                Color(c1) to Color(c2)
-            }.getOrDefault(VyroColors.Primary to Color(0xFF1A1538))
+                val raw1 = p.getVibrantColor(p.getLightVibrantColor(p.getDominantColor(0xFF965CFF.toInt())))
+                val raw2 = p.getDarkVibrantColor(p.getDarkMutedColor(0xFF14122B.toInt()))
+                val hsv1 = FloatArray(3)
+                android.graphics.Color.colorToHSV(raw1, hsv1)
+                hsv1[1] = hsv1[1].coerceAtLeast(0.62f).coerceAtMost(0.95f)
+                hsv1[2] = hsv1[2].coerceAtLeast(0.72f).coerceAtMost(0.96f)
+                val boosted1 = android.graphics.Color.HSVToColor(hsv1)
+
+                val hsv2 = FloatArray(3)
+                android.graphics.Color.colorToHSV(raw2, hsv2)
+                hsv2[1] = hsv2[1].coerceAtLeast(0.45f).coerceAtMost(0.85f)
+                hsv2[2] = hsv2[2].coerceIn(0.18f, 0.36f)
+                val boosted2 = android.graphics.Color.HSVToColor(hsv2)
+
+                Color(boosted1) to Color(boosted2)
+            }.getOrDefault(VyroColors.Primary to Color(0xFF1C1442))
         }
         colorCache.put(track.id, pair)
         return pair
@@ -319,7 +331,7 @@ fun VyroWallpaperBackdrop(
             val animSecondary by animateColorAsState(secondaryColor, tween(700), label = "wpSec")
             Box(
                 modifier = Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(listOf(animAccent.copy(alpha = 0.45f), animSecondary.copy(alpha = 0.25f), VyroColors.Background))
+                    Brush.verticalGradient(listOf(animAccent.copy(alpha = 0.56f), animSecondary.copy(alpha = 0.30f), VyroColors.Background))
                 )
             )
         }
@@ -425,32 +437,34 @@ fun VyroFloatingNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xF213151C))
-                .border(0.8.dp, VyroColors.Hairline, RoundedCornerShape(26.dp))
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .background(Color(0xF511131D))
+                .border(1.dp, Color(0x24965CFF), RoundedCornerShape(26.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (tab, icon) ->
                 val selected = tab == selectedTab
-                val tint by animateColorAsState(if (selected) VyroColors.Primary else VyroColors.TextSecondary, label = "navTint")
+                val tint by animateColorAsState(if (selected) VyroColors.PrimarySoft else VyroColors.TextSecondary, label = "navTint")
+                val pillBg by animateColorAsState(if (selected) VyroColors.Primary.copy(alpha = 0.22f) else Color.Transparent, label = "navPill")
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
+                        .background(pillBg)
                         .clickable { onSelect(tab) }
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(icon, contentDescription = tab.label(isAr), tint = tint, modifier = Modifier.size(23.dp))
-                    Text(tab.label(isAr), color = tint, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                    Icon(icon, contentDescription = tab.label(isAr), tint = if (selected) VyroColors.Primary else tint, modifier = Modifier.size(22.dp))
+                    Text(tab.label(isAr), color = if (selected) Color.White else tint, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
             }
         }
