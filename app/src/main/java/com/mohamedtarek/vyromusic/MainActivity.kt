@@ -159,12 +159,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
     var showSettings by remember { mutableStateOf(initialOpenSettings) }
     val externalOpenUpdates by openUpdatesTrigger.collectAsState()
     LaunchedEffect(externalOpenUpdates) { if (externalOpenUpdates > 0) showSettings = true }
-    LaunchedEffect(currentTrack?.id) {
-        val ct = currentTrack
-        if (lyricsTrack != null && ct != null && lyricsTrack?.id != ct.id) {
-            lyricsTrack = ct
-        }
-    }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showSoundStudio by remember { mutableStateOf(false) }
     var showUpNextSheet by remember { mutableStateOf(false) }
@@ -184,6 +178,12 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
     val visibleTracks = remember(allTracks, hiddenIds) { allTracks.filter { it.id !in hiddenIds } }
     val queue by VyroPlayerHost.queue.collectAsState()
     val currentTrack by VyroPlayerHost.currentTrack.collectAsState()
+    LaunchedEffect(currentTrack?.id) {
+        val ct = currentTrack
+        if (lyricsTrack != null && ct != null && lyricsTrack?.id != ct.id) {
+            lyricsTrack = ct
+        }
+    }
     val isPlaying by VyroPlayerHost.isPlaying.collectAsState()
     val accentColor by VyroPlayerHost.accentColor.collectAsState()
     val secondaryColor by VyroPlayerHost.secondaryColor.collectAsState()
@@ -517,12 +517,10 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.Transparent,
-                                0.30f to Color(0xE6090A0F),
-                                0.62f to VyroColors.Background,
-                                1.00f to VyroColors.Background
-                            )
+                            0.00f to Color.Transparent,
+                            0.30f to Color(0xE6090A0F),
+                            0.62f to VyroColors.Background,
+                            1.00f to VyroColors.Background
                         )
                     )
             ) {
