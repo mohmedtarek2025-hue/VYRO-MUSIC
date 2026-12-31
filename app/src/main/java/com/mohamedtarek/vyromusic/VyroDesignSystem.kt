@@ -69,7 +69,11 @@ object VyroColors {
     val TextPrimary = Color(0xFFFFFFFF)
     val TextSecondary = Color(0xFFB4B9C9)
 
+    val Gold = Color(0xFFFFD700)
+    val GoldDeep = Color(0xFFFF9F1C)
+    val GoldSoft = Color(0xFFFFEBA0)
     val GradientVioletCyan = Brush.horizontalGradient(listOf(Primary, Secondary))
+    val GradientRoyalGold = Brush.horizontalGradient(listOf(Gold, GoldDeep, GoldSoft))
 }
 
 private val VyroDarkColorScheme = darkColorScheme(
@@ -423,6 +427,7 @@ fun VyroConfirmDialog(
 fun VyroFloatingNavBar(
     selectedTab: VyroTab,
     isAr: Boolean,
+    isFounderGold: Boolean = false,
     onSelect: (VyroTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -432,39 +437,42 @@ fun VyroFloatingNavBar(
         Pair(VyroTab.CLOUD, Icons.Rounded.CloudQueue),
         Pair(VyroTab.DEVICES, Icons.Rounded.Devices)
     )
+    val activeAccent = if (isFounderGold) VyroColors.Gold else VyroColors.Primary
+    val activeSoft = if (isFounderGold) VyroColors.GoldSoft else VyroColors.PrimarySoft
+    val borderColor = if (isFounderGold) Color(0x55FFD700) else Color(0x24965CFF)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xF511131D))
-                .border(1.dp, Color(0x24965CFF), RoundedCornerShape(26.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (tab, icon) ->
                 val selected = tab == selectedTab
-                val tint by animateColorAsState(if (selected) VyroColors.PrimarySoft else VyroColors.TextSecondary, label = "navTint")
-                val pillBg by animateColorAsState(if (selected) VyroColors.Primary.copy(alpha = 0.22f) else Color.Transparent, label = "navPill")
+                val tint by animateColorAsState(if (selected) activeSoft else VyroColors.TextSecondary, label = "navTint")
+                val pillBg by animateColorAsState(if (selected) activeAccent.copy(alpha = 0.22f) else Color.Transparent, label = "navPill")
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(pillBg)
                         .clickable { onSelect(tab) }
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    Icon(icon, contentDescription = tab.label(isAr), tint = if (selected) VyroColors.Primary else tint, modifier = Modifier.size(22.dp))
-                    Text(tab.label(isAr), color = if (selected) Color.White else tint, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    Icon(icon, contentDescription = tab.label(isAr), tint = if (selected) activeAccent else tint, modifier = Modifier.size(21.dp))
+                    Text(tab.label(isAr), color = if (selected) Color.White else tint, fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
             }
         }

@@ -74,6 +74,13 @@ data class DriveStorageQuota(
 /**
  * Exact 4-tab structure from VYRO 6.0 Showcase Board: Music • Videos • Cloud • Devices
  */
+
+object VyroFounderConfig {
+    const val FOUNDER_EMAIL = "mohmed.tarek2025@gmail.com"
+    fun isFounder(email: String?): Boolean =
+        email?.trim()?.equals(FOUNDER_EMAIL, ignoreCase = true) == true
+}
+
 enum class VyroTab(val labelAr: String, val labelEn: String) {
     MUSIC("الموسيقى", "Music"),
     VIDEOS("الفيديو", "Videos"),
@@ -248,6 +255,9 @@ object VyroPrefs {
     private const val KEY_UPDATE_ALERTS = "update_alerts_enabled"
     private const val KEY_NOTIFIED_UPDATE_TAG = "notified_update_tag"
     private const val KEY_SORT_MODE = "library_sort_mode"
+    private const val KEY_FOUNDER_GOLD = "founder_gold_theme"
+    private const val KEY_FOUNDER_HUD = "founder_fps_hud"
+    private const val KEY_FOUNDER_AURA = "founder_gold_aura"
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -429,9 +439,18 @@ object VyroPrefs {
         prefs(context).edit().putString(KEY_SORT_MODE, sort.name).apply()
     }
 
+    fun isFounderGoldEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_GOLD, true)
+    fun setFounderGoldEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_GOLD, v).apply() }
+
+    fun isFounderHudEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_HUD, true)
+    fun setFounderHudEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_HUD, v).apply() }
+
+    fun isFounderAuraEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_AURA, true)
+    fun setFounderAuraEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_AURA, v).apply() }
+
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.0.8-TITAN")
+        root.put("version", "6.0.9-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

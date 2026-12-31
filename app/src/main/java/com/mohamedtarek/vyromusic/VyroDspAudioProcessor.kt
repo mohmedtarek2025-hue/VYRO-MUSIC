@@ -43,6 +43,8 @@ object VyroDspController {
     @Volatile var luxuryTone: Int = 15
     @Volatile var vocalClarity: Int = 0
     @Volatile var spatial8DEnabled: Boolean = false
+    @Volatile var spatial8DSpeed: Float = 1.0f
+    @Volatile var founderMasterWarmth: Boolean = false
     @Volatile var eqEnabled: Boolean = true
     @Volatile var activePresetId: String = "balanced"
     @Volatile var version: Int = 1
@@ -80,6 +82,8 @@ object VyroDspController {
         band0 = 0f; band1 = 0f; band2 = 0f; band3 = 0f; band4 = 0f
         bassStrength = 15; virtualizerStrength = 10; luxuryTone = 10; vocalClarity = 0; loudnessGain = 0
         spatial8DEnabled = false
+        spatial8DSpeed = 1.0f
+        founderMasterWarmth = false
         bump()
     }
 
@@ -92,7 +96,7 @@ object VyroDspController {
             .putString("dsp_bands", arr.toString()).putInt("dsp_bass", bassStrength)
             .putInt("dsp_virt", virtualizerStrength).putInt("dsp_loud", loudnessGain)
             .putInt("dsp_lux", luxuryTone).putInt("dsp_vocal", vocalClarity)
-            .putBoolean("dsp_8d", spatial8DEnabled).putBoolean("dsp_eq_on", eqEnabled)
+            .putBoolean("dsp_8d", spatial8DEnabled).putFloat("dsp_8d_speed", spatial8DSpeed).putBoolean("dsp_founder_warmth", founderMasterWarmth).putBoolean("dsp_eq_on", eqEnabled)
             .putString("dsp_preset", activePresetId).apply()
     }
 
@@ -111,6 +115,8 @@ object VyroDspController {
         luxuryTone = VyroSafePrefs.getInt(prefs, "dsp_lux", 15).coerceIn(0, 100)
         vocalClarity = VyroSafePrefs.getInt(prefs, "dsp_vocal", 0).coerceIn(0, 100)
         spatial8DEnabled = VyroSafePrefs.getBoolean(prefs, "dsp_8d", false)
+        spatial8DSpeed = VyroSafePrefs.getFloat(prefs, "dsp_8d_speed", 1.0f).coerceIn(0.3f, 3.0f)
+        founderMasterWarmth = VyroSafePrefs.getBoolean(prefs, "dsp_founder_warmth", false)
         eqEnabled = VyroSafePrefs.getBoolean(prefs, "dsp_eq_on", true)
         activePresetId = VyroSafePrefs.getString(prefs, "dsp_preset", "balanced")
         bump()
@@ -267,7 +273,8 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
 
         refreshFilters()
         val out = replaceOutputBuffer(byteCount)
-        val orbitStep = (2.0 * PI * 0.135) / sampleRate
+        val orbitStep = (2.0 * PI * 0.135 * VyroDspController.spatial8DSpeed.coerceIn(0.3f, 3.0f)) / sampleRate
+        val tubeWarmth = VyroDspController.founderMasterWarmth
         val maxItdSamples = (sampleRate * 0.00060).coerceIn(8.0, 26.0)
         val ceiling = 0.85
 
@@ -314,6 +321,10 @@ class VyroDspAudioProcessor(private val forceLocal8D: Boolean = false) : BaseAud
                     l = directL * 0.86 + wetL; r = directR * 0.86 + wetR
                 }
 
+                if (tubeWarmth) {
+                    l = tanh(l * 1.18) / 1.10
+                    r = tanh(r * 1.18) / 1.10
+                }
                 l *= preampLinear; r *= preampLinear
                 val peak = maxOf(abs(l), abs(r))
                 limiterEnv = if (peak > limiterEnv) attackCoeff * limiterEnv + (1.0 - attackCoeff) * peak else releaseCoeff * limiterEnv + (1.0 - releaseCoeff) * peak

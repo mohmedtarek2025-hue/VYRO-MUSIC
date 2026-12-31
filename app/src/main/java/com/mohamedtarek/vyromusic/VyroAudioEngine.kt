@@ -610,6 +610,8 @@ object VyroPlayerHost {
     }
 
     fun set8DEnabled(context: Context, enabled: Boolean) { VyroDspController.spatial8DEnabled = enabled; commitDsp(context) }
+    fun set8DSpeed(context: Context, speed: Float) { VyroDspController.spatial8DSpeed = speed.coerceIn(0.3f, 3.0f); commitDsp(context) }
+    fun setFounderWarmth(context: Context, enabled: Boolean) { VyroDspController.founderMasterWarmth = enabled; commitDsp(context) }
     fun setEqEnabled(context: Context, enabled: Boolean) { VyroDspController.eqEnabled = enabled; commitDsp(context) }
     fun setEqBand(context: Context, index: Int, value: Float) {
         val v = value.coerceIn(-1f, 1f)
