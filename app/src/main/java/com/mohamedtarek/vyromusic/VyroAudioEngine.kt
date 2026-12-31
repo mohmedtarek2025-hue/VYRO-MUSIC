@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -63,9 +64,15 @@ class VyroRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean
     ): AudioSink {
+        val bufferProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+            .setMinPcmBufferDurationUs(400_000)
+            .setMaxPcmBufferDurationUs(1_000_000)
+            .setPcmBufferMultiplicationFactor(4)
+            .build()
         return DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioTrackBufferSizeProvider(bufferProvider)
             .setAudioProcessors(arrayOf(dspProcessor))
             .build()
     }
@@ -250,6 +257,7 @@ object VyroPlayerHost {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                VyroDevLogger.error("AUDIO", "ExoPlayer error: ${error.errorCodeName}")
                 val ctx = appContext ?: return
                 consecutiveErrors++
                 if (consecutiveErrors <= 3 && _queue.value.size > 1) {
@@ -688,7 +696,7 @@ class VyroPlaybackService : MediaSessionService() {
 
         val renderersFactory = VyroRenderersFactory(this, VyroPlayerHost.sharedDspProcessor, false)
         val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
-        val player = ExoPlayer.Builder(this, renderersFactory).setAudioAttributes(audioAttributes, true).setHandleAudioBecomingNoisy(true).build()
+        val player = ExoPlayer.Builder(this, renderersFactory).setAudioAttributes(audioAttributes, true).setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
         val openAppIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val sessionPlayer = VyroSessionPlayer(this, player)
 

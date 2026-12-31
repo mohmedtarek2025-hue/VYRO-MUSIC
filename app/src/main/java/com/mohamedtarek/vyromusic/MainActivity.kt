@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
         requestMaxRefreshRate()
 
         VyroPlayerHost.initPrefs(this)
+        VyroDevLogger.enabled = VyroPrefs.isDevLogsEnabled(this)
         VyroCloudManager.checkExistingSignIn(this)
         val token = SessionToken(this, ComponentName(this, VyroPlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
@@ -201,13 +202,12 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
     val isFounderHud = isFounder && founderHudPref
     val isFounderAura = isFounder && founderAuraPref
     var showFounderVault by remember { mutableStateOf(false) }
-    var showFounderWelcome by remember { mutableStateOf(false) }
 
     LaunchedEffect(cloudState.founderJustSignedIn) {
         if (cloudState.founderJustSignedIn) {
             VyroCloudManager.consumeFounderWelcome()
             VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
-            showFounderWelcome = true
+            showFounderVault = true
         }
     }
 
@@ -320,7 +320,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
         when {
             confirmAction != null -> confirmAction = null
             infoPopup != null -> infoPopup = null
-            showFounderWelcome -> showFounderWelcome = false
             showFounderVault -> showFounderVault = false
             showWelcome -> { showWelcome = false; VyroPrefs.markWelcomeSeen(context) }
             cutterTrack != null -> cutterTrack = null
@@ -371,19 +370,19 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(VyroColors.GradientRoyalGold)
-                                    .border(1.dp, Color(0x88FFFFFF), RoundedCornerShape(14.dp))
+                                    .background(Color(0x33F5C242))
+                                    .border(1.dp, Color(0xFFF5C242), RoundedCornerShape(14.dp))
                                     .clickable { showFounderVault = true }
                                     .padding(horizontal = 9.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Rounded.WorkspacePremium, contentDescription = "Founder", tint = Color(0xFF0A0803), modifier = Modifier.size(14.dp))
+                                Icon(Icons.Rounded.WorkspacePremium, contentDescription = "Dev Mode", tint = Color(0xFFF5C242), modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = if (isAr) "المطور" else "FOUNDER",
-                                    color = Color(0xFF0A0803),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black
+                                    text = "Dev",
+                                    color = Color(0xFFFFE599),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
@@ -739,31 +738,26 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 WelcomeVyro60Dialog(isAr = isAr, onDismiss = { showWelcome = false; VyroPrefs.markWelcomeSeen(context) })
             }
 
-            // Exclusive Creator Vault Overlay (Strictly locked to mohmed.tarek2025@gmail.com)
+            // Exclusive 8-Screen Gold & Obsidian Developer Mode Suite (mohmed.tarek2025@gmail.com)
             AnimatedVisibility(
                 visible = showFounderVault && isFounder,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
             ) {
-                VyroFounderVaultOverlay(
+                VyroDeveloperModeOverlay(
                     context = context,
                     isAr = isAr,
                     tracksCount = visibleTracks.size,
+                    cloudTracksCount = cloudState.cloudTracks.size,
+                    statsRefresh = statsRefresh,
                     goldEnabled = founderGoldPref,
                     hudEnabled = founderHudPref,
                     auraEnabled = founderAuraPref,
                     onToggleGold = { founderGoldPref = it; VyroPrefs.setFounderGoldEnabled(context, it) },
                     onToggleHud = { founderHudPref = it; VyroPrefs.setFounderHudEnabled(context, it) },
                     onToggleAura = { founderAuraPref = it; VyroPrefs.setFounderAuraEnabled(context, it) },
+                    onOpenVideosTest = { showFounderVault = false; selectedTab = VyroTab.VIDEOS },
                     onClose = { showFounderVault = false }
-                )
-            }
-
-            if (showFounderWelcome && isFounder) {
-                FounderWelcomeDialog(
-                    isAr = isAr,
-                    onOpenVault = { showFounderWelcome = false; showFounderVault = true },
-                    onDismiss = { showFounderWelcome = false }
                 )
             }
 
@@ -2711,316 +2705,6 @@ private fun FounderLiveFpsPill() {
                 fontWeight = FontWeight.Black,
                 maxLines = 1
             )
-        }
-    }
-}
-
-@Composable
-private fun FounderWelcomeDialog(
-    isAr: Boolean,
-    onOpenVault: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF14110B),
-        shape = RoundedCornerShape(28.dp),
-        title = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(66.dp).clip(CircleShape).background(VyroColors.GradientRoyalGold),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = Color(0xFF0A0803), modifier = Modifier.size(38.dp))
-                }
-                Text(
-                    text = if (isAr) "أهلاً بمؤسس VYRO الرسمي" else "Welcome, VYRO Founder",
-                    color = VyroColors.GoldSoft,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
-                    textAlign = TextAlign.Center
-                )
-            }
-        },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "mohmed.tarek2025@gmail.com",
-                    color = VyroColors.Gold,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (isAr) "تم التحقق من حساب المطور بنجاح! فُتحت لك الآن شارة المطور الذهبية، ثيم الذهب الملكي 24K، عدّاد الأداء الحي FPS، والتحكم الحصري في سرعة الصوت المحيطي 8D ودفء الاستوديو."
-                    else "Official developer account verified! You now have exclusive access to the Gold Founder Crest, 24K Royal Gold Theme, Live FPS HUD, 8D Orbit Speed, and Studio Analog Warmth.",
-                    color = Color(0xFFE5E1D6),
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 20.sp
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onOpenVault,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Gold)
-            ) {
-                Text(if (isAr) "دخول غرفة المطور" else "Open Creator Vault", color = Color(0xFF0A0803), fontWeight = FontWeight.Black)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (isAr) "رائع!" else "Awesome!", color = VyroColors.GoldSoft)
-            }
-        }
-    )
-}
-
-@Composable
-private fun VyroFounderVaultOverlay(
-    context: Context,
-    isAr: Boolean,
-    tracksCount: Int,
-    goldEnabled: Boolean,
-    hudEnabled: Boolean,
-    auraEnabled: Boolean,
-    onToggleGold: (Boolean) -> Unit,
-    onToggleHud: (Boolean) -> Unit,
-    onToggleAura: (Boolean) -> Unit,
-    onClose: () -> Unit
-) {
-    val dspVer by VyroPlayerHost.dspUiVersion.collectAsState()
-    val orbitSpeed = remember(dspVer) { VyroDspController.spatial8DSpeed }
-    val analogWarmth = remember(dspVer) { VyroDspController.founderMasterWarmth }
-    val is8DOn = remember(dspVer) { VyroDspController.spatial8DEnabled }
-
-    val deviceInfo = remember { "${Build.MANUFACTURER.uppercase(Locale.ROOT)} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" }
-    val maxMemMb = remember { (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).toInt() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF070604))
-            .background(Brush.verticalGradient(listOf(Color(0x45FFD700), Color(0x18FF9F1C), Color(0xFF05060A))))
-            .pointerInput(Unit) {}
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier.size(40.dp).clip(CircleShape).background(VyroColors.GradientRoyalGold),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = Color(0xFF0A0803), modifier = Modifier.size(24.dp))
-                        }
-                        Column {
-                            Text(
-                                text = if (isAr) "غرفة المطور الملكية" else "Royal Creator Vault",
-                                color = VyroColors.GoldSoft,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            Text("MOHAMED TAREK • FOUNDER VIP", color = VyroColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = VyroColors.GoldSoft)
-                    }
-                }
-            }
-
-            // 1. Visual Prestige Exclusives
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xE614120C))
-                        .border(1.2.dp, Color(0x66FFD700), RoundedCornerShape(22.dp))
-                        .padding(16.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = if (isAr) "امتيازات المظهر الفخم (حصري للمطور)" else "Exclusive Visual Prestige",
-                            color = VyroColors.Gold,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(if (isAr) "ثيم الذهب الملكي 24K" else "24K Royal Gold Theme", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(if (isAr) "يحوّل شريط التقدم والتبويب النشط والحدود لذهب ملكي لامع" else "Transforms active accents, nav pill & progress bar into 24K Gold", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = goldEnabled,
-                                onCheckedChange = onToggleGold,
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF0A0803), checkedTrackColor = VyroColors.Gold)
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(if (isAr) "عدّاد الأداء الحي (Live FPS HUD)" else "Live Real-Time FPS Telemetry", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(if (isAr) "يعرض فريمات الشاشة الحقيقية وحالة 8D في أعلى التطبيق" else "Displays live real-time FPS & 8D audio status in top bar", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = hudEnabled,
-                                onCheckedChange = onToggleHud,
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF0A0803), checkedTrackColor = VyroColors.Gold)
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(if (isAr) "توقيع نسخة المطور على البانر" else "Founder Edition Banner Crest", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(if (isAr) "يظهر ختم «نسخة المطور الملكية • محمد طارق» على الشاشة الرئيسية" else "Displays your gold Founder Edition crest on the Home hero", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = auraEnabled,
-                                onCheckedChange = onToggleAura,
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF0A0803), checkedTrackColor = VyroColors.Gold)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Exclusive TITAN Pro DSP Audio Lab
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xE614120C))
-                        .border(1.2.dp, Color(0x66FFD700), RoundedCornerShape(22.dp))
-                        .padding(16.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = if (isAr) "مختبر صوت المطور (TITAN OVERDRIVE)" else "Founder Audio Lab (TITAN OVERDRIVE)",
-                            color = VyroColors.Gold,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(if (isAr) "دفء الاستوديو التناظري (24K Analog Warmth)" else "24K Studio Analog Tube Warmth", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(if (isAr) "تشبّع هارمونيك ناعم يعطي الصوت عمقاً دافئاً حقيقياً في محرك PCM" else "Real harmonic soft-saturation stage inside the PCM audio engine", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = analogWarmth,
-                                onCheckedChange = { VyroPlayerHost.setFounderWarmth(context, it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF0A0803), checkedTrackColor = VyroColors.Gold)
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(
-                                    text = if (isAr) "سرعة دوران الصوت المحيطي 8D" else "Custom 8D Orbit Speed",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.1fx", orbitSpeed) + if (!is8DOn) (if (isAr) " (فعّل 8D)" else " (Enable 8D)") else "",
-                                    color = VyroColors.GoldSoft,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 13.sp
-                                )
-                            }
-                            Slider(
-                                value = orbitSpeed,
-                                onValueChange = { VyroPlayerHost.set8DSpeed(context, it) },
-                                valueRange = 0.3f..3.0f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = VyroColors.Gold,
-                                    activeTrackColor = VyroColors.Gold,
-                                    inactiveTrackColor = Color(0x33FFD700)
-                                )
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(0.5f to (if (isAr) "بطيء حالم" else "Hypnotic"), 1.0f to (if (isAr) "افتراضي" else "Normal"), 2.2f to (if (isAr) "سريع ناري" else "Turbo")).forEach { (spd, lbl) ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (kotlin.math.abs(orbitSpeed - spd) < 0.15f) VyroColors.Gold else VyroColors.Surface2)
-                                            .clickable {
-                                                if (!VyroDspController.spatial8DEnabled) VyroPlayerHost.set8DEnabled(context, true)
-                                                VyroPlayerHost.set8DSpeed(context, spd)
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = lbl,
-                                            color = if (kotlin.math.abs(orbitSpeed - spd) < 0.15f) Color(0xFF0A0803) else Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Live System & Engine Diagnostics Card
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xE614120C))
-                        .border(1.dp, Color(0x44FFD700), RoundedCornerShape(22.dp))
-                        .padding(16.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = if (isAr) "معلومات المحرك والجهاز (Founder Diagnostics)" else "Engine & Hardware Diagnostics",
-                            color = VyroColors.Gold,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text("ID: ${VyroFounderConfig.FOUNDER_EMAIL}", color = VyroColors.GoldSoft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(deviceInfo, color = Color.White, fontSize = 12.sp)
-                        Text(
-                            text = if (isAr) "الذاكرة المخصصة: ${maxMemMb} MB  •  المكتبة: $tracksCount أغنية  •  الإصدار: v${VyroUpdater.currentVersionName(context)}"
-                            else "Heap Limit: ${maxMemMb} MB  •  Library: $tracksCount tracks  •  Build: v${VyroUpdater.currentVersionName(context)}",
-                            color = VyroColors.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                        Button(
-                            onClick = {
-                                VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
-                                Toast.makeText(context, if (isAr) "نغمة المؤسس الحصرية Dmaj9 👑" else "Founder Studio Chime Dmaj9 👑", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(44.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFD700))
-                        ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = VyroColors.Gold, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (isAr) "تشغيل نغمة الترحيب الملكية" else "Play Royal Signature Chime", color = VyroColors.GoldSoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
         }
     }
 }

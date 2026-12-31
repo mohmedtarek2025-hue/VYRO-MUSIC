@@ -42,7 +42,9 @@ import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,7 +91,18 @@ object VyroCloudManager {
 
     private val _state = MutableStateFlow(VyroCloudState())
     val state: StateFlow<VyroCloudState> = _state.asStateFlow()
+    private val cloudScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cancelRequested = AtomicBoolean(false)
+
+    fun startFullBackup(context: Context, localTracks: List<AudioTrack>) {
+        val appCtx = context.applicationContext
+        cloudScope.launch { fullBackupToCloud(appCtx, localTracks) }
+    }
+
+    fun startFullRestore(context: Context, localTracks: List<AudioTrack>, onRestored: () -> Unit) {
+        val appCtx = context.applicationContext
+        cloudScope.launch { fullRestoreFromCloud(appCtx, localTracks, onRestored) }
+    }
 
     fun cancelCurrentTask() {
         cancelRequested.set(true)
@@ -126,6 +139,7 @@ object VyroCloudManager {
             val acc: GoogleSignInAccount = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException::class.java)
             val email = acc.email ?: ""
             val isFounder = VyroFounderConfig.isFounder(email)
+            VyroDevLogger.info("DRIVE", "Signed in: $email (founder=$isFounder)")
             _state.value = _state.value.copy(
                 user = CloudUser(acc.displayName ?: "VYRO User", email, acc.photoUrl?.toString()),
                 statusMessage = if (isFounder) "مرحباً بمؤسس VYRO الرسمي 👑 — تم تفعيل وضع المطور الملكي!" else "تم تسجيل الدخول بنجاح — جاهز للنسخ الاحتياطي والاستعادة.",
@@ -477,6 +491,7 @@ object VyroCloudManager {
                     else -> "تم النسخ الاحتياطي بنجاح ✓ (رُفع $uploaded أغنية + القوائم والإعدادات على Google Drive)"
                 }
 
+                VyroDevLogger.info("DRIVE", "Backup done: uploaded=$uploaded, failed=$failed, totalCloud=${updatedItems.size}")
                 _state.value = _state.value.copy(
                     isBusy = false,
                     progressRatio = 1f,
@@ -583,6 +598,7 @@ object VyroCloudManager {
                     else -> "تمت استعادة القوائم والإعدادات بنجاح ✓"
                 }
 
+                VyroDevLogger.info("DRIVE", "Restore done: downloaded=$downloaded, failed=$failed")
                 _state.value = _state.value.copy(
                     isBusy = false,
                     progressRatio = 1f,
@@ -885,7 +901,7 @@ fun VyroCloudScreen(
                 Button(
                     onClick = {
                         if (cloudState.user == null) onSignInClick()
-                        else scope.launch { VyroCloudManager.fullBackupToCloud(context, localTracks) }
+                        else VyroCloudManager.startFullBackup(context, localTracks)
                     },
                     enabled = !cloudState.isBusy,
                     modifier = Modifier.weight(1f).height(56.dp),
@@ -914,7 +930,7 @@ fun VyroCloudScreen(
                 Button(
                     onClick = {
                         if (cloudState.user == null) onSignInClick()
-                        else scope.launch { VyroCloudManager.fullRestoreFromCloud(context, localTracks, onDataRestored) }
+                        else VyroCloudManager.startFullRestore(context, localTracks, onDataRestored)
                     },
                     enabled = !cloudState.isBusy,
                     modifier = Modifier.weight(1f).height(56.dp),
