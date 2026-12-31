@@ -257,7 +257,6 @@ object VyroPlayerHost {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                VyroDevLogger.error("AUDIO", "ExoPlayer error: ${error.errorCodeName}")
                 val ctx = appContext ?: return
                 consecutiveErrors++
                 if (consecutiveErrors <= 3 && _queue.value.size > 1) {

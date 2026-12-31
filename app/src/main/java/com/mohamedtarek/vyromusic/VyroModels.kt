@@ -255,9 +255,6 @@ object VyroPrefs {
     private const val KEY_UPDATE_ALERTS = "update_alerts_enabled"
     private const val KEY_NOTIFIED_UPDATE_TAG = "notified_update_tag"
     private const val KEY_SORT_MODE = "library_sort_mode"
-    private const val KEY_FOUNDER_GOLD = "founder_gold_theme"
-    private const val KEY_FOUNDER_HUD = "founder_fps_hud"
-    private const val KEY_FOUNDER_AURA = "founder_gold_aura"
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -439,50 +436,9 @@ object VyroPrefs {
         prefs(context).edit().putString(KEY_SORT_MODE, sort.name).apply()
     }
 
-    fun isFounderGoldEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_GOLD, false)
-    fun setFounderGoldEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_GOLD, v).apply() }
-
-    fun isFounderHudEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_HUD, false)
-    fun setFounderHudEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_HUD, v).apply() }
-
-    fun isFounderAuraEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_FOUNDER_AURA, false)
-    fun setFounderAuraEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_FOUNDER_AURA, v).apply() }
-
-    private const val KEY_DEV_LOGS_ENABLED = "dev_debug_logs_enabled"
-    private const val KEY_DAILY_PLAYS_JSON = "stats_daily_plays_json"
-
-    fun isDevLogsEnabled(context: Context): Boolean = VyroSafePrefs.getBoolean(prefs(context), KEY_DEV_LOGS_ENABLED, true)
-    fun setDevLogsEnabled(context: Context, v: Boolean) { prefs(context).edit().putBoolean(KEY_DEV_LOGS_ENABLED, v).apply() }
-
-    fun recordDailyPlay(context: Context) {
-        runCatching {
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            val today = sdf.format(java.util.Date())
-            val obj = JSONObject(VyroSafePrefs.getString(prefs(context), KEY_DAILY_PLAYS_JSON, "{}"))
-            obj.put(today, obj.optInt(today, 0) + 1)
-            prefs(context).edit().putString(KEY_DAILY_PLAYS_JSON, obj.toString()).apply()
-        }
-    }
-
-    fun getLast7DaysPlays(context: Context): List<Pair<String, Int>> {
-        val obj = runCatching { JSONObject(VyroSafePrefs.getString(prefs(context), KEY_DAILY_PLAYS_JSON, "{}")) }.getOrDefault(JSONObject())
-        val keyFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-        val dayFmt = java.text.SimpleDateFormat("EEE", java.util.Locale.US)
-        val cal = java.util.Calendar.getInstance()
-        cal.add(java.util.Calendar.DAY_OF_YEAR, -6)
-        val out = mutableListOf<Pair<String, Int>>()
-        for (i in 0 until 7) {
-            val d = cal.time
-            out.add(dayFmt.format(d) to obj.optInt(keyFmt.format(d), 0))
-            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-        }
-        return out
-    }
-
-
     fun exportBackupJson(context: Context): String {
         val root = JSONObject()
-        root.put("version", "6.1.1-TITAN")
+        root.put("version", "6.1.2-TITAN")
         root.put("wallpaper", getWallpaper(context).name)
         root.put("widgetStyle", getWidgetStyle(context).id)
         root.put("crossfadeSec", getCrossfadeSec(context))

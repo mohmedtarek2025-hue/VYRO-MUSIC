@@ -45,7 +45,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +95,6 @@ class MainActivity : ComponentActivity() {
         requestMaxRefreshRate()
 
         VyroPlayerHost.initPrefs(this)
-        VyroDevLogger.enabled = VyroPrefs.isDevLogsEnabled(this)
         VyroCloudManager.checkExistingSignIn(this)
         val token = SessionToken(this, ComponentName(this, VyroPlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
@@ -194,23 +192,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
     val cloudState by VyroCloudManager.state.collectAsState()
     val statsRefresh by VyroPlayerHost.statsRefresh.collectAsState()
 
-    val isFounder = remember(cloudState.user?.email) { VyroFounderConfig.isFounder(cloudState.user?.email) }
-    var founderGoldPref by remember { mutableStateOf(VyroPrefs.isFounderGoldEnabled(context)) }
-    var founderHudPref by remember { mutableStateOf(VyroPrefs.isFounderHudEnabled(context)) }
-    var founderAuraPref by remember { mutableStateOf(VyroPrefs.isFounderAuraEnabled(context)) }
-    val isFounderGold = isFounder && founderGoldPref
-    val isFounderHud = isFounder && founderHudPref
-    val isFounderAura = isFounder && founderAuraPref
-    var showFounderVault by remember { mutableStateOf(false) }
-
-    LaunchedEffect(cloudState.founderJustSignedIn) {
-        if (cloudState.founderJustSignedIn) {
-            VyroCloudManager.consumeFounderWelcome()
-            VyroUpdateNotifier.playUpdateChime(context, isManualPreview = true)
-            showFounderVault = true
-        }
-    }
-
     val requiredPermissions = remember {
         buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -254,36 +235,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
         scope.launch { VyroCloudManager.refreshCloudFiles(context) }
     }
 
-    val localBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            runCatching {
-                val json = VyroPrefs.exportBackupJson(context)
-                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-                Toast.makeText(context, if (isAr) "تم حفظ النسخة الاحتياطية بنجاح ✓" else "Local backup saved ✓", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                Toast.makeText(context, if (isAr) "تعذّر حفظ النسخة الاحتياطية" else "Backup failed", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val localRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: "{}"
-                VyroPrefs.importBackupJson(context, json)
-                wallpaper = VyroPrefs.getWallpaper(context)
-                widgetStyle = VyroPrefs.getWidgetStyle(context)
-                favorites = VyroPrefs.getFavorites(context)
-                hiddenIds = VyroPrefs.getHiddenIds(context)
-                playlists = VyroPrefs.getPlaylists(context)
-                VyroWidgetProvider.updateAllWidgets(context)
-                Toast.makeText(context, if (isAr) "تمت استعادة بياناتك بنجاح ✓" else "Backup restored ✓", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                Toast.makeText(context, if (isAr) "ملف النسخة غير صالح" else "Invalid backup file", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     LaunchedEffect(cloudState.recoverableAuthIntent) {
         cloudState.recoverableAuthIntent?.let { recoverableAuthLauncher.launch(it) }
     }
@@ -320,7 +271,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
         when {
             confirmAction != null -> confirmAction = null
             infoPopup != null -> infoPopup = null
-            showFounderVault -> showFounderVault = false
             showWelcome -> { showWelcome = false; VyroPrefs.markWelcomeSeen(context) }
             cutterTrack != null -> cutterTrack = null
             lyricsTrack != null -> lyricsTrack = null
@@ -354,43 +304,18 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 // EXACT TOP HEADER FROM SHOWCASE BOARD SCREEN 1
                 // ======================================================
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "VYRO",
-                            color = if (isFounderGold) VyroColors.GoldSoft else Color.White,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 2.5.sp
-                        )
-                        if (isFounder) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0x33F5C242))
-                                    .border(1.dp, Color(0xFFF5C242), RoundedCornerShape(14.dp))
-                                    .clickable { showFounderVault = true }
-                                    .padding(horizontal = 9.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.WorkspacePremium, contentDescription = "Dev Mode", tint = Color(0xFFF5C242), modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Dev",
-                                    color = Color(0xFFFFE599),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "VYRO",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 2.5.sp
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (isFounderHud) {
-                            FounderLiveFpsPill()
-                        }
                         IconButton(onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" }) {
                             Icon(if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search, contentDescription = if (isAr) "بحث" else "Search", tint = Color.White)
                         }
@@ -467,8 +392,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                             isAr = isAr,
                             tracks = visibleTracks,
                             currentTrack = currentTrack,
-                            isFounderGold = isFounderGold,
-                            isFounderAura = isFounderAura,
                             favorites = favorites,
                             playlists = playlists,
                             statsRefresh = statsRefresh,
@@ -530,10 +453,7 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                             context = context,
                             isAr = isAr,
                             localTracks = visibleTracks,
-                            isFounder = isFounder,
-                            isFounderGold = isFounderGold,
                             onSignInClick = { googleSignInLauncher.launch(VyroCloudManager.getSignInClient(context).signInIntent) },
-                            onOpenFounderVault = { showFounderVault = true },
                             onDataRestored = {
                                 wallpaper = VyroPrefs.getWallpaper(context)
                                 widgetStyle = VyroPrefs.getWidgetStyle(context)
@@ -580,7 +500,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                     VyroMiniPlayerBar(
                         track = currentTrack!!,
                         isPlaying = isPlaying,
-                        isFounderGold = isFounderGold,
                         onClick = { showFullPlayer = true },
                         onTogglePlay = { VyroPlayerHost.smartTogglePlay(context) },
                         onOpenQueue = { showUpNextSheet = true }
@@ -589,7 +508,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 VyroFloatingNavBar(
                     selectedTab = selectedTab,
                     isAr = isAr,
-                    isFounderGold = isFounderGold,
                     onSelect = { selectedTab = it; librarySubGroup = null }
                 )
             }
@@ -640,8 +558,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                     hiddenCount = hiddenIds.size,
                     statsRefresh = statsRefresh,
                     preFetchedUpdate = availableUpdate,
-                    isFounder = isFounder,
-                    onOpenFounderVault = { showSettings = false; showFounderVault = true },
                     onToggleLanguage = { ar -> isAr = ar; VyroPrefs.setArabic(context, ar) },
                     onSelectWallpaper = { wallpaper = it; VyroPrefs.setWallpaper(context, it) },
                     onRequestResetWallpaper = {
@@ -663,8 +579,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                         hiddenIds = emptySet(); VyroPrefs.saveHiddenIds(context, emptySet())
                         Toast.makeText(context, if (isAr) "تم إظهار كل الأغاني المخفية" else "All hidden songs restored", Toast.LENGTH_SHORT).show()
                     },
-                    onLocalBackup = { localBackupLauncher.launch("vyro_music_backup.json") },
-                    onLocalRestore = { localRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
                     onOpenSoundStudio = { showSoundStudio = true },
                     onOpenCarMode = {
                         showSettings = false
@@ -738,29 +652,6 @@ fun VyroAppRoot(initialOpenSettings: Boolean = false, openUpdatesTrigger: Mutabl
                 WelcomeVyro60Dialog(isAr = isAr, onDismiss = { showWelcome = false; VyroPrefs.markWelcomeSeen(context) })
             }
 
-            // Exclusive 8-Screen Gold & Obsidian Developer Mode Suite (mohmed.tarek2025@gmail.com)
-            AnimatedVisibility(
-                visible = showFounderVault && isFounder,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-            ) {
-                VyroDeveloperModeOverlay(
-                    context = context,
-                    isAr = isAr,
-                    tracksCount = visibleTracks.size,
-                    cloudTracksCount = cloudState.cloudTracks.size,
-                    statsRefresh = statsRefresh,
-                    goldEnabled = founderGoldPref,
-                    hudEnabled = founderHudPref,
-                    auraEnabled = founderAuraPref,
-                    onToggleGold = { founderGoldPref = it; VyroPrefs.setFounderGoldEnabled(context, it) },
-                    onToggleHud = { founderHudPref = it; VyroPrefs.setFounderHudEnabled(context, it) },
-                    onToggleAura = { founderAuraPref = it; VyroPrefs.setFounderAuraEnabled(context, it) },
-                    onOpenVideosTest = { showFounderVault = false; selectedTab = VyroTab.VIDEOS },
-                    onClose = { showFounderVault = false }
-                )
-            }
-
             // (i) Explanation Popup
             infoPopup?.let { (t, d) -> VyroInfoDialog(title = t, description = d, isAr = isAr, onDismiss = { infoPopup = null }) }
 
@@ -781,8 +672,6 @@ private fun VyroHomeMusicScreen(
     isAr: Boolean,
     tracks: List<AudioTrack>,
     currentTrack: AudioTrack?,
-    isFounderGold: Boolean = false,
-    isFounderAura: Boolean = false,
     favorites: Set<Long>,
     playlists: List<VyroPlaylist>,
     statsRefresh: Int,
@@ -859,7 +748,6 @@ private fun VyroHomeMusicScreen(
                         .fillMaxWidth()
                         .height(126.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .border(if (isFounderGold) 1.5.dp else 1.dp, if (isFounderGold) Color(0x99FFD700) else Color(0x3D965CFF), RoundedCornerShape(22.dp))
                         .clickable {
                             if (tracks.isNotEmpty()) VyroPlayerHost.playTrack(context, tracks.random(), tracks.shuffled())
                         }
@@ -875,24 +763,6 @@ private fun VyroHomeMusicScreen(
                             Brush.horizontalGradient(listOf(Color(0x8805060A), Color(0x1A05060A)))
                         )
                     )
-                    if (isFounderAura) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(12.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xB8090704))
-                                .border(0.8.dp, VyroColors.Gold, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = if (isAr) "نسخة المطور الملكية • محمد طارق" else "FOUNDER EDITION • MOHAMED TAREK",
-                                color = VyroColors.GoldSoft,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
                     Column(
                         modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1358,16 +1228,10 @@ private fun MenuActionBtn(icon: ImageVector, label: String, tint: Color, onClick
 private fun VyroMiniPlayerBar(
     track: AudioTrack,
     isPlaying: Boolean,
-    isFounderGold: Boolean = false,
     onClick: () -> Unit,
     onTogglePlay: () -> Unit,
     onOpenQueue: () -> Unit
 ) {
-    val activeBorder = when {
-        isFounderGold -> Color(0x88FFD700)
-        isPlaying -> Color(0x45965CFF)
-        else -> VyroColors.Hairline
-    }
     val tightTextStyle = remember {
         TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
     }
@@ -1378,7 +1242,6 @@ private fun VyroMiniPlayerBar(
             .padding(horizontal = 16.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(VyroColors.Surface)
-            .border(1.dp, activeBorder, RoundedCornerShape(15.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1423,7 +1286,7 @@ private fun VyroMiniPlayerBar(
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = "Play/Pause",
-                    tint = if (isFounderGold) VyroColors.GoldSoft else Color.White,
+                    tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1437,28 +1300,28 @@ private fun VyroMiniPlayerBar(
                 Icon(
                     imageVector = Icons.Rounded.QueueMusic,
                     contentDescription = "Up Next",
-                    tint = if (isFounderGold) VyroColors.Gold else VyroColors.PrimarySoft,
+                    tint = VyroColors.PrimarySoft,
                     modifier = Modifier.size(20.dp)
                 )
             }
         }
-        MiniPlayerProgressLine(fallbackDurationMs = track.durationMs, isFounderGold = isFounderGold)
+        MiniPlayerProgressLine(fallbackDurationMs = track.durationMs)
     }
 }
 
 @Composable
-private fun MiniPlayerProgressLine(fallbackDurationMs: Long, isFounderGold: Boolean = false) {
+private fun MiniPlayerProgressLine(fallbackDurationMs: Long) {
     val pos by VyroPlayerHost.positionMs.collectAsState()
     val dur by VyroPlayerHost.durationMs.collectAsState()
     val safeDur = dur.coerceAtLeast(fallbackDurationMs).coerceAtLeast(1L)
     val ratio = (pos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(Color(0x26FFFFFF))) {
+        Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(Color(0x22FFFFFF))) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(ratio)
                     .fillMaxHeight()
-                    .background(if (isFounderGold) VyroColors.GradientRoyalGold else VyroColors.GradientVioletCyan)
+                    .background(VyroColors.GradientVioletCyan)
             )
         }
     }
@@ -2244,16 +2107,12 @@ private fun VyroSettingsOverlay(
     hiddenCount: Int,
     statsRefresh: Int,
     preFetchedUpdate: UpdateInfo?,
-    isFounder: Boolean = false,
-    onOpenFounderVault: () -> Unit = {},
     onToggleLanguage: (Boolean) -> Unit,
     onSelectWallpaper: (VyroWallpaper) -> Unit,
     onRequestResetWallpaper: () -> Unit,
     onSelectWidget: (VyroWidgetStyle) -> Unit,
     onRequestResetWidget: () -> Unit,
     onRestoreAllHidden: () -> Unit,
-    onLocalBackup: () -> Unit,
-    onLocalRestore: () -> Unit,
     onOpenSoundStudio: () -> Unit,
     onOpenCarMode: () -> Unit,
     onShowInfo: (String, String) -> Unit,
@@ -2280,52 +2139,6 @@ private fun VyroSettingsOverlay(
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(onClick = onClose) { Icon(if (isAr) Icons.Rounded.ArrowForward else Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White) }
                     Text(if (isAr) "الإعدادات والتخصيص" else "Settings & Customization", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            // 0. Exclusive Royal Founder Card (ONLY visible to mohmed.tarek2025@gmail.com!)
-            if (isFounder) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF281E08), Color(0xFF14111B))))
-                            .border(1.5.dp, VyroColors.GradientRoyalGold, RoundedCornerShape(22.dp))
-                            .clickable(onClick = onOpenFounderVault)
-                            .padding(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.size(46.dp).clip(CircleShape).background(VyroColors.GradientRoyalGold),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = Color(0xFF0A0803), modifier = Modifier.size(26.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = if (isAr) "غرفة المطور الملكية (Creator Vault)" else "Royal Creator Vault",
-                                    color = VyroColors.GoldSoft,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    text = if (isAr) "ثيم الذهب 24K • عدّاد FPS الحي • تحكم سرعة 8D • دفء الاستوديو" else "24K Gold Theme • Live FPS HUD • 8D Speed • Analog Warmth",
-                                    color = VyroColors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Icon(
-                                imageVector = if (isAr) Icons.Rounded.ChevronLeft else Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = VyroColors.Gold
-                            )
-                        }
-                    }
                 }
             }
 
@@ -2356,13 +2169,25 @@ private fun VyroSettingsOverlay(
             item {
                 VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = VyroColors.PrimarySoft)
-                                Text(if (isAr) "خلفيات 6.0 الحريرية" else "5 Premium Wallpapers", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = if (isAr) "خلفيات 6.0 الحريرية" else "5 Silk Wallpapers",
+                                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                                )
                                 VyroInfoButton(onClick = { onShowInfo(if (isAr) "خلفيات VYRO 6.0" else "VYRO Wallpapers", if (isAr) "5 خلفيات حريرية أصلية من التصميم الرسمي مدمجة بدون إنترنت + توهّج الغلاف الحي + أسود OLED نقي." else "5 bundled silk wave wallpapers + dynamic artwork glow + pure OLED.") })
                             }
-                            TextButton(onClick = onRequestResetWallpaper) { Text(if (isAr) "افتراضي" else "Reset", color = VyroColors.PrimarySoft, fontSize = 12.sp) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VyroColors.Surface2)
+                                    .clickable(onClick = onRequestResetWallpaper)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(if (isAr) "افتراضي" else "Reset", color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(VyroWallpaper.entries) { wp ->
@@ -2458,13 +2283,25 @@ private fun VyroSettingsOverlay(
             item {
                 VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.Widgets, contentDescription = null, tint = VyroColors.Accent)
-                                Text(if (isAr) "ويدجت Glassify (14 تصميم)" else "14 Glassify Widgets", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Widgets, contentDescription = null, tint = VyroColors.Accent, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = if (isAr) "ويدجت الشاشة (14)" else "Home Widgets (14)",
+                                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                                )
                                 VyroInfoButton(onClick = { onShowInfo("Glassify Widgets", if (isAr) "اختر التصميم واضغط «تثبيت على الشاشة الرئيسية»." else "Pick a style and tap Pin Widget to Home Screen.") })
                             }
-                            TextButton(onClick = onRequestResetWidget) { Text(if (isAr) "افتراضي" else "Reset", color = VyroColors.PrimarySoft, fontSize = 12.sp) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(VyroColors.Surface2)
+                                    .clickable(onClick = onRequestResetWidget)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(if (isAr) "افتراضي" else "Reset", color = VyroColors.PrimarySoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(VyroWidgetStyle.entries) { style ->
@@ -2489,42 +2326,24 @@ private fun VyroSettingsOverlay(
                 }
             }
 
-            // 6.5 Local Backup & System Reliability (Battery Exemption + Notification Settings)
+            // 6.5 Background Stability (Battery Exemption + Notification Settings — NO duplicate backup!)
             item {
                 VyroTonalCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = VyroColors.Secondary)
-                            Text(if (isAr) "النسخ المحلي واستقرار الخلفية" else "Local Backup & Background Stability", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = if (isAr) "استقرار الخلفية والإشعارات" else "Background & Notifications",
+                                color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
                             VyroInfoButton(onClick = {
                                 onShowInfo(
-                                    if (isAr) "النسخ المحلي واستقرار الخلفية" else "Local Backup & Stability",
-                                    if (isAr) "احفظ نسخة احتياطية كملف JSON على جهازك بدون إنترنت، واضبط استثناء البطارية وإعدادات الإشعارات عشان النظام ميوقفش الموسيقى في الخلفية أو يكتم إشعارات التحديث."
-                                    else "Export/import an offline JSON backup and configure battery exemption & notification channel settings for uninterrupted background playback."
+                                    if (isAr) "استقرار الخلفية والإشعارات" else "Background & Notifications",
+                                    if (isAr) "اضبط استثناء البطارية وإعدادات الإشعارات عشان النظام ميوقفش الموسيقى في الخلفية أو يكتم إشعارات التحديث."
+                                    else "Configure battery exemption and notification channel settings for uninterrupted background playback."
                                 )
                             })
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onLocalBackup,
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
-                            ) {
-                                Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = VyroColors.PrimarySoft, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isAr) "حفظ نسخة JSON" else "Export JSON", color = Color.White, fontSize = 12.sp, maxLines = 1)
-                            }
-                            Button(
-                                onClick = onLocalRestore,
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
-                            ) {
-                                Icon(Icons.Rounded.Restore, contentDescription = null, tint = VyroColors.Emerald, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isAr) "استعادة JSON" else "Import JSON", color = Color.White, fontSize = 12.sp, maxLines = 1)
-                            }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -2537,11 +2356,12 @@ private fun VyroSettingsOverlay(
                                 },
                                 modifier = Modifier.weight(1f).height(44.dp),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
                             ) {
                                 Icon(Icons.Rounded.BatteryStd, contentDescription = null, tint = VyroColors.Accent, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isAr) "استثناء البطارية" else "Battery", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isAr) "استثناء البطارية" else "Battery", color = Color.White, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = {
@@ -2554,11 +2374,12 @@ private fun VyroSettingsOverlay(
                                 },
                                 modifier = Modifier.weight(1f).height(44.dp),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
                             ) {
                                 Icon(Icons.Rounded.Notifications, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isAr) "إعدادات الإشعارات" else "Notifications", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isAr) "الإشعارات" else "Notifications", color = Color.White, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -2618,7 +2439,7 @@ private fun VyroSettingsOverlay(
                                             .onFailure { e -> updateStatus = e.localizedMessage }
                                     }
                                 },
-                                modifier = Modifier.weight(1.35f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
+                                modifier = Modifier.weight(1.15f).height(46.dp), shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Primary)
                             ) { Text(if (isAr) "فحص التحديثات" else "Check Updates", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1) }
 
                             Button(
@@ -2633,7 +2454,7 @@ private fun VyroSettingsOverlay(
                                     VyroUpdateNotifier.postLuxuryUpdateNotification(context, preview, isAr, playFallbackChime = true)
                                     Toast.makeText(context, if (isAr) "تم إرسال معاينة إشعار التحديث الفاخر ✓" else "Luxury update notification preview sent ✓", Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
+                                modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = VyroColors.Surface2)
                             ) {
                                 Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(5.dp))
@@ -2655,56 +2476,6 @@ private fun VyroSettingsOverlay(
                     }
                 }
             }
-        }
-    }
-}
-// ============================================================
-// EXCLUSIVE FOUNDER / DEVELOPER VIP COMPONENTS (mohmed.tarek2025@gmail.com)
-// ============================================================
-@Composable
-private fun FounderLiveFpsPill() {
-    var fps by remember { mutableStateOf(60) }
-    val dspVer by VyroPlayerHost.dspUiVersion.collectAsState()
-    val is8D = remember(dspVer) { VyroDspController.spatial8DEnabled }
-
-    LaunchedEffect(Unit) {
-        var frameCount = 0
-        var lastTimeNs = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (lastTimeNs == 0L) {
-                    lastTimeNs = now
-                } else {
-                    frameCount++
-                    val diff = now - lastTimeNs
-                    if (diff >= 650_000_000L) {
-                        fps = ((frameCount * 1_000_000_000L) / diff).toInt().coerceIn(24, 144)
-                        frameCount = 0
-                        lastTimeNs = now
-                    }
-                }
-            }
-        }
-    }
-
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xCC19150A))
-                .border(0.8.dp, Color(0x88FFD700), RoundedCornerShape(12.dp))
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(VyroColors.Emerald))
-            Text(
-                text = if (is8D) "$fps FPS • 8D" else "$fps FPS",
-                color = VyroColors.GoldSoft,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1
-            )
         }
     }
 }

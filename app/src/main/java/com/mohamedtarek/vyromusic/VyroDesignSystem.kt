@@ -59,7 +59,7 @@ object VyroColors {
     val Surface = Color(0xFF11131D)
     val Surface2 = Color(0xFF1B1E2E)
     val SurfaceTonal = Color(0xE811131D)
-    val Hairline = Color(0x1EFFFFFF)
+    val Hairline = Color(0x0DFFFFFF)
     val Primary = Color(0xFF965CFF)
     val PrimarySoft = Color(0xFFD4C2FF)
     val Secondary = Color(0xFF00E5FF)
@@ -354,7 +354,6 @@ fun VyroTonalCard(
     val base = modifier
         .clip(shape)
         .background(containerColor)
-        .border(BorderStroke(0.8.dp, VyroColors.Hairline), shape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
     Column(modifier = base, content = content)
 }
@@ -427,7 +426,6 @@ fun VyroConfirmDialog(
 fun VyroFloatingNavBar(
     selectedTab: VyroTab,
     isAr: Boolean,
-    isFounderGold: Boolean = false,
     onSelect: (VyroTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -437,9 +435,6 @@ fun VyroFloatingNavBar(
         Pair(VyroTab.CLOUD, Icons.Rounded.CloudQueue),
         Pair(VyroTab.DEVICES, Icons.Rounded.Devices)
     )
-    val activeAccent = if (isFounderGold) VyroColors.Gold else VyroColors.Primary
-    val activeSoft = if (isFounderGold) VyroColors.GoldSoft else VyroColors.PrimarySoft
-    val borderColor = if (isFounderGold) Color(0x55FFD700) else Color(0x24965CFF)
 
     Box(
         modifier = modifier
@@ -453,15 +448,14 @@ fun VyroFloatingNavBar(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xF511131D))
-                .border(1.dp, borderColor, RoundedCornerShape(24.dp))
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (tab, icon) ->
                 val selected = tab == selectedTab
-                val tint by animateColorAsState(if (selected) activeSoft else VyroColors.TextSecondary, label = "navTint")
-                val pillBg by animateColorAsState(if (selected) activeAccent.copy(alpha = 0.22f) else Color.Transparent, label = "navPill")
+                val tint by animateColorAsState(if (selected) VyroColors.PrimarySoft else VyroColors.TextSecondary, label = "navTint")
+                val pillBg by animateColorAsState(if (selected) VyroColors.Primary.copy(alpha = 0.22f) else Color.Transparent, label = "navPill")
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
@@ -471,7 +465,7 @@ fun VyroFloatingNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    Icon(icon, contentDescription = tab.label(isAr), tint = if (selected) activeAccent else tint, modifier = Modifier.size(21.dp))
+                    Icon(icon, contentDescription = tab.label(isAr), tint = if (selected) VyroColors.Primary else tint, modifier = Modifier.size(21.dp))
                     Text(tab.label(isAr), color = if (selected) Color.White else tint, fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
             }

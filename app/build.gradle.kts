@@ -298,7 +298,7 @@ File(xmlDir, "vyro_widget_info.xml").writeText(
 )
 
 base {
-    archivesName.set("VYRO_MUSIC_6.1.1_TITAN")
+    archivesName.set("VYRO_MUSIC_6.1.2_TITAN")
 }
 
 android {
@@ -309,8 +309,8 @@ android {
         applicationId = "com.mohamedtarek.vyromusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "6.1.1-TITAN"
+        versionCode = 31
+        versionName = "6.1.2-TITAN"
     }
 
     val fixedKeystore = File(projectDir, "vyro.jks")

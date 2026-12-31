@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -74,8 +75,7 @@ data class VyroCloudState(
     val errorMessage: String? = null,
     val cloudTracks: List<CloudTrackItem> = emptyList(),
     val storageQuota: DriveStorageQuota? = null,
-    val recoverableAuthIntent: Intent? = null,
-    val founderJustSignedIn: Boolean = false
+    val recoverableAuthIntent: Intent? = null
 )
 
 object VyroCloudManager {
@@ -109,12 +109,6 @@ object VyroCloudManager {
         _state.value = _state.value.copy(progressDetail = "جاري الإيقاف...")
     }
 
-    fun consumeFounderWelcome() {
-        if (_state.value.founderJustSignedIn) {
-            _state.value = _state.value.copy(founderJustSignedIn = false)
-        }
-    }
-
     fun getSignInClient(context: Context): GoogleSignInClient {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
@@ -138,14 +132,11 @@ object VyroCloudManager {
         try {
             val acc: GoogleSignInAccount = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException::class.java)
             val email = acc.email ?: ""
-            val isFounder = VyroFounderConfig.isFounder(email)
-            VyroDevLogger.info("DRIVE", "Signed in: $email (founder=$isFounder)")
             _state.value = _state.value.copy(
                 user = CloudUser(acc.displayName ?: "VYRO User", email, acc.photoUrl?.toString()),
-                statusMessage = if (isFounder) "مرحباً بمؤسس VYRO الرسمي 👑 — تم تفعيل وضع المطور الملكي!" else "تم تسجيل الدخول بنجاح — جاهز للنسخ الاحتياطي والاستعادة.",
+                statusMessage = null,
                 errorMessage = null,
-                recoverableAuthIntent = null,
-                founderJustSignedIn = isFounder
+                recoverableAuthIntent = null
             )
             onSuccess()
         } catch (e: ApiException) {
@@ -163,7 +154,7 @@ object VyroCloudManager {
     fun signOut(context: Context) {
         cancelRequested.set(true)
         getSignInClient(context).signOut()
-        _state.value = VyroCloudState(statusMessage = "تم تسجيل الخروج من سحابة VYRO.")
+        _state.value = VyroCloudState()
     }
 
     private suspend fun getAccessToken(context: Context): String? = withContext(Dispatchers.IO) {
@@ -491,7 +482,6 @@ object VyroCloudManager {
                     else -> "تم النسخ الاحتياطي بنجاح ✓ (رُفع $uploaded أغنية + القوائم والإعدادات على Google Drive)"
                 }
 
-                VyroDevLogger.info("DRIVE", "Backup done: uploaded=$uploaded, failed=$failed, totalCloud=${updatedItems.size}")
                 _state.value = _state.value.copy(
                     isBusy = false,
                     progressRatio = 1f,
@@ -598,7 +588,6 @@ object VyroCloudManager {
                     else -> "تمت استعادة القوائم والإعدادات بنجاح ✓"
                 }
 
-                VyroDevLogger.info("DRIVE", "Restore done: downloaded=$downloaded, failed=$failed")
                 _state.value = _state.value.copy(
                     isBusy = false,
                     progressRatio = 1f,
@@ -658,24 +647,20 @@ object VyroCloudManager {
 
 /**
  * Clean, Real Cloud Backup & Restore Screen:
- * Shows ONLY Account Card (+ Royal Founder VIP Badge), Real Drive Storage Ring, and TWO real buttons: Backup & Restore!
+ * - Signed out: Shows ONLY clean Google Sign-In (no empty quota card, no Backup/Restore buttons).
+ * - Signed in: Shows Account Card (+ sleek Golden Crown above avatar for mohmed.tarek2025@gmail.com),
+ *   Real Drive Storage Ring, and TWO real working buttons (Backup & Restore) with zero text clipping!
  */
 @Composable
 fun VyroCloudScreen(
     context: Context,
     isAr: Boolean,
     localTracks: List<AudioTrack>,
-    isFounder: Boolean,
-    isFounderGold: Boolean,
     onSignInClick: () -> Unit,
-    onOpenFounderVault: () -> Unit,
     onDataRestored: () -> Unit,
     onShowInfo: (String, String) -> Unit
 ) {
     val cloudState by VyroCloudManager.state.collectAsState()
-    val scope = rememberCoroutineScope()
-    val accent = if (isFounderGold) VyroColors.Gold else VyroColors.Primary
-    val accentSoft = if (isFounderGold) VyroColors.GoldSoft else VyroColors.PrimarySoft
 
     LaunchedEffect(cloudState.user) {
         if (cloudState.user != null && cloudState.storageQuota == null && !cloudState.isBusy) {
@@ -685,36 +670,46 @@ fun VyroCloudScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 172.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Account Section (Sign-In Pill OR Signed-In Account Card with Founder VIP Recognition!)
-        item {
-            if (cloudState.user == null) {
+        val user = cloudState.user
+        if (user == null) {
+            // SIGNED OUT STATE: Clean & minimal — Sign-In ONLY!
+            item {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 42.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Box(
-                        modifier = Modifier.size(74.dp).clip(CircleShape).background(
+                        modifier = Modifier.size(84.dp).clip(CircleShape).background(
                             Brush.radialGradient(listOf(VyroColors.Primary.copy(alpha = 0.34f), VyroColors.Secondary.copy(alpha = 0.14f), Color.Transparent))
                         ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(46.dp))
+                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = VyroColors.Secondary, modifier = Modifier.size(50.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (isAr) "سحابة Google Drive" else "Google Drive Backup", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isAr) "سحابة Google Drive" else "Google Drive Cloud", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         VyroInfoButton(onClick = {
                             onShowInfo(
                                 if (isAr) "النسخ الاحتياطي والاستعادة" else "Cloud Backup & Restore",
-                                if (isAr) "زر «نسخ احتياطي» يرفع كل أغانيك وقوائمك وإعداداتك فعلياً إلى مجلد VYRO Cloud على حسابك في Google Drive، وزر «استعادة» يعيد تحميل أغانيك إلى مجلد الموسيقى في هاتفك مع استعادة كل قوائمك وإعداداتك."
-                                else "Backup uploads all your local tracks, playlists, and settings to your private Google Drive folder (VYRO Cloud). Restore downloads your tracks straight back into Music/VYRO Cloud and restores all playlists and preferences."
+                                if (isAr) "سجّل دخولك بحساب Google لتتمكن من حفظ نسخة احتياطية كاملة لكل أغانيك وقوائمك وإعداداتك في مجلد VYRO Cloud واستعادتها في أي وقت."
+                                else "Sign in with Google to back up all your local tracks, playlists, and settings to your private Google Drive folder (VYRO Cloud) and restore them anytime."
                             )
                         })
                     }
+                    Text(
+                        text = if (isAr) "سجّل الدخول بحساب Google للنسخ الاحتياطي واستعادة أغانيك وقوائمك."
+                        else "Sign in with Google to back up and restore your music & playlists.",
+                        color = VyroColors.TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Button(
                         onClick = onSignInClick,
                         modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -734,158 +729,140 @@ fun VyroCloudScreen(
                         )
                     }
                 }
-            } else {
-                val user = cloudState.user!!
-                val cardShape = RoundedCornerShape(22.dp)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(
-                            if (isFounder) Brush.linearGradient(listOf(Color(0xFF211A0A), VyroColors.Surface, Color(0xFF191522)))
-                            else Brush.linearGradient(listOf(VyroColors.Surface, VyroColors.Surface))
-                        )
-                        .border(
-                            width = if (isFounder) 1.5.dp else 0.8.dp,
-                            brush = if (isFounder) VyroColors.GradientRoyalGold else Brush.linearGradient(listOf(VyroColors.Hairline, VyroColors.Hairline)),
-                            shape = cardShape
-                        )
-                        .padding(14.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            }
+        } else {
+            val isDeveloper = VyroFounderConfig.isFounder(user.email)
+
+            // 1. Account Card (with sleek 24K Golden Crown perched right above the Developer's avatar!)
+            item {
+                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.width(56.dp).height(if (isDeveloper) 66.dp else 52.dp),
+                            contentAlignment = Alignment.BottomCenter
                         ) {
+                            if (isDeveloper) {
+                                GoldenDeveloperCrown(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .size(width = 28.dp, height = 18.dp)
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(50.dp)
                                     .clip(CircleShape)
-                                    .border(if (isFounder) 2.dp else 1.dp, if (isFounder) VyroColors.Gold else VyroColors.Primary, CircleShape)
-                                    .padding(2.dp)
+                                    .background(VyroColors.Primary.copy(alpha = 0.25f)),
+                                contentAlignment = Alignment.Center
                             ) {
                                 if (user.photoUrl != null) {
-                                    AsyncImage(model = user.photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+                                    AsyncImage(
+                                        model = user.photoUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                    )
                                 } else {
-                                    Box(modifier = Modifier.fillMaxSize().clip(CircleShape).background(accent.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.Person, contentDescription = null, tint = accentSoft)
-                                    }
+                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = VyroColors.PrimarySoft)
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(user.displayName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (isFounder) {
-                                        Icon(Icons.Rounded.Verified, contentDescription = "Founder", tint = VyroColors.Gold, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                Text(user.email, color = VyroColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (isFounder) {
+                        }
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = user.displayName,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isDeveloper) {
                                     Box(
                                         modifier = Modifier
-                                            .padding(top = 2.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(VyroColors.GradientRoyalGold)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Brush.horizontalGradient(listOf(Color(0xFFFFD700), Color(0xFFFFA500))))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = if (isAr) "المطور الرسمي • FOUNDER VIP" else "OFFICIAL DEVELOPER • FOUNDER VIP",
+                                            text = if (isAr) "المطور" else "Developer",
                                             color = Color(0xFF0A0803),
                                             fontSize = 10.sp,
-                                            fontWeight = FontWeight.Black
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
                             }
-                            IconButton(onClick = { VyroCloudManager.signOut(context) }) {
-                                Icon(Icons.Rounded.Logout, contentDescription = if (isAr) "خروج" else "Sign out", tint = VyroColors.Rose)
-                            }
+                            Text(
+                                text = user.email,
+                                color = VyroColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        if (isFounder) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0x24FFD700))
-                                    .border(1.dp, Color(0x66FFD700), RoundedCornerShape(14.dp))
-                                    .clickable(onClick = onOpenFounderVault)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = VyroColors.Gold, modifier = Modifier.size(20.dp))
-                                    Text(
-                                        text = if (isAr) "فتح غرفة المطور الحصرية (Creator Vault)" else "Open Exclusive Creator Vault",
-                                        color = VyroColors.GoldSoft,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isAr) Icons.Rounded.ChevronLeft else Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = VyroColors.Gold,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        IconButton(onClick = { VyroCloudManager.signOut(context) }) {
+                            Icon(Icons.Rounded.Logout, contentDescription = if (isAr) "خروج" else "Sign out", tint = VyroColors.Rose)
                         }
                     }
                 }
             }
-        }
 
-        // 2. Real Google Drive Storage Ring + Saved Tracks Count
-        item {
-            val quota = cloudState.storageQuota
-            val ringProgress = quota?.ratio ?: 0f
-            val pctText = if (quota != null) "${quota.percent}%" else if (cloudState.user != null) "..." else "Drive"
-            val spaceText = if (quota != null) {
-                "${formatFileSize(quota.usedBytes)} / ${formatFileSize(quota.limitBytes)}"
-            } else {
-                if (isAr) "15 GB مجاناً على Google Drive" else "15 GB Free on Google Drive"
-            }
-            val ringColors = if (isFounderGold) listOf(VyroColors.Gold, VyroColors.GoldDeep, VyroColors.Gold)
-            else listOf(VyroColors.Primary, VyroColors.Secondary, VyroColors.Primary)
+            // 2. Real Google Drive Storage Ring (Borderless Clean Card)
+            item {
+                val quota = cloudState.storageQuota
+                val ringProgress = quota?.ratio ?: 0f
+                val pctText = if (quota != null) "${quota.percent}%" else "..."
+                val spaceText = if (quota != null) {
+                    "${formatFileSize(quota.usedBytes)} / ${formatFileSize(quota.limitBytes)}"
+                } else {
+                    if (isAr) "جاري قراءة مساحة Google Drive..." else "Loading Google Drive quota..."
+                }
 
-            VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(modifier = Modifier.size(134.dp), contentAlignment = Alignment.Center) {
-                        Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                            drawArc(
-                                color = VyroColors.Surface2,
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                            val sweep = if (quota != null) (ringProgress * 360f).coerceAtLeast(10f) else 90f
-                            drawArc(
-                                brush = Brush.sweepGradient(ringColors),
-                                startAngle = -90f,
-                                sweepAngle = sweep,
-                                useCenter = false,
-                                style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
-                            )
+                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.size(130.dp), contentAlignment = Alignment.Center) {
+                            Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                                drawArc(
+                                    color = VyroColors.Surface2,
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                val sweep = if (quota != null) (ringProgress * 360f).coerceAtLeast(10f) else 90f
+                                drawArc(
+                                    brush = Brush.sweepGradient(listOf(VyroColors.Primary, VyroColors.Secondary, VyroColors.Primary)),
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(pctText, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Black)
+                                Text(if (isAr) "المساحة" else "Storage", color = VyroColors.TextSecondary, fontSize = 11.sp)
+                            }
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(pctText, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                            Text(if (isAr) "المساحة" else "Storage", color = VyroColors.TextSecondary, fontSize = 11.sp)
-                        }
-                    }
 
-                    Text(spaceText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    if (cloudState.user != null) {
+                        Text(spaceText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = if (isAr) "في السحابة: ${cloudState.cloudTracks.size} أغنية  •  على هاتفك: ${localTracks.count { !it.isCloud }} أغنية"
                             else "In Cloud: ${cloudState.cloudTracks.size} songs  •  On Phone: ${localTracks.count { !it.isCloud }} songs",
-                            color = accentSoft,
+                            color = VyroColors.PrimarySoft,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center
@@ -893,97 +870,90 @@ fun VyroCloudScreen(
                     }
                 }
             }
-        }
 
-        // 3. ONLY TWO REAL WORKING BUTTONS: BACKUP & RESTORE
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = {
-                        if (cloudState.user == null) onSignInClick()
-                        else VyroCloudManager.startFullBackup(context, localTracks)
-                    },
-                    enabled = !cloudState.isBusy,
-                    modifier = Modifier.weight(1f).height(56.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
-                        disabledContainerColor = accent.copy(alpha = 0.45f)
-                    )
-                ) {
-                    Icon(
-                        Icons.Rounded.CloudUpload,
-                        contentDescription = null,
-                        tint = if (isFounderGold) Color(0xFF0A0803) else Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = if (isAr) "نسخ احتياطي" else "Backup",
-                        color = if (isFounderGold) Color(0xFF0A0803) else Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                }
+            // 3. ONLY TWO REAL WORKING BUTTONS (Backup & Restore) — zero text clipping!
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { VyroCloudManager.startFullBackup(context, localTracks) },
+                        enabled = !cloudState.isBusy,
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyroColors.Primary,
+                            disabledContainerColor = VyroColors.Primary.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isAr) "نسخ احتياطي" else "Backup",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
 
-                Button(
-                    onClick = {
-                        if (cloudState.user == null) onSignInClick()
-                        else VyroCloudManager.startFullRestore(context, localTracks, onDataRestored)
-                    },
-                    enabled = !cloudState.isBusy,
-                    modifier = Modifier.weight(1f).height(56.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VyroColors.Surface2,
-                        disabledContainerColor = VyroColors.Surface2.copy(alpha = 0.45f)
-                    )
-                ) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = VyroColors.Emerald, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = if (isAr) "استعادة" else "Restore",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
+                    Button(
+                        onClick = { VyroCloudManager.startFullRestore(context, localTracks, onDataRestored) },
+                        enabled = !cloudState.isBusy,
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyroColors.Surface2,
+                            disabledContainerColor = VyroColors.Surface2.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = VyroColors.Emerald, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isAr) "استعادة" else "Restore",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
-        }
 
-        // 4. Live Real Progress Card (while uploading/downloading songs!)
-        if (cloudState.isBusy) {
-            item {
-                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = cloudState.progressDetail ?: (if (isAr) "جاري العمل..." else "Working..."),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+            // 4. Live Progress Card while uploading/downloading
+            if (cloudState.isBusy) {
+                item {
+                    VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = cloudState.progressDetail ?: (if (isAr) "جاري العمل..." else "Working..."),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${(cloudState.progressRatio * 100f).toInt()}%",
+                                    color = VyroColors.PrimarySoft,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { cloudState.progressRatio.coerceIn(0.02f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(6.dp)),
+                                color = VyroColors.Primary,
+                                trackColor = VyroColors.Surface2
                             )
-                            Text(
-                                text = "${(cloudState.progressRatio * 100f).toInt()}%",
-                                color = accentSoft,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { cloudState.progressRatio.coerceIn(0.02f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(6.dp)),
-                            color = accent,
-                            trackColor = VyroColors.Surface2
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { VyroCloudManager.cancelCurrentTask() }) {
-                                Text(if (isAr) "إيقاف العملية" else "Cancel", color = VyroColors.Rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { VyroCloudManager.cancelCurrentTask() }) {
+                                    Text(if (isAr) "إيقاف العملية" else "Cancel", color = VyroColors.Rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -993,32 +963,53 @@ fun VyroCloudScreen(
 
         cloudState.statusMessage?.let { msg ->
             item {
-                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    Text(
-                        text = msg,
-                        color = VyroColors.Emerald,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(12.dp)
-                    )
-                }
+                Text(
+                    text = msg,
+                    color = VyroColors.Emerald,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                )
             }
         }
 
         cloudState.errorMessage?.let { err ->
             item {
-                VyroTonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    Text(
-                        text = err,
-                        color = VyroColors.Rose,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(12.dp)
-                    )
-                }
+                Text(
+                    text = err,
+                    color = VyroColors.Rose,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun GoldenDeveloperCrown(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val crown = Path().apply {
+            moveTo(w * 0.12f, h * 0.88f)
+            lineTo(w * 0.04f, h * 0.28f)
+            lineTo(w * 0.30f, h * 0.54f)
+            lineTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.70f, h * 0.54f)
+            lineTo(w * 0.96f, h * 0.28f)
+            lineTo(w * 0.88f, h * 0.88f)
+            close()
+        }
+        drawPath(
+            path = crown,
+            brush = Brush.verticalGradient(listOf(Color(0xFFFFF0A6), Color(0xFFFFD700), Color(0xFFD98A00)))
+        )
+        drawCircle(Color(0xFFFFF4B8), radius = w * 0.06f, center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.10f))
+        drawCircle(Color(0xFFFFD700), radius = w * 0.05f, center = androidx.compose.ui.geometry.Offset(w * 0.05f, h * 0.28f))
+        drawCircle(Color(0xFFFFD700), radius = w * 0.05f, center = androidx.compose.ui.geometry.Offset(w * 0.95f, h * 0.28f))
     }
 }
